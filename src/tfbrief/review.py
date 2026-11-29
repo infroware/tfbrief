@@ -78,18 +78,40 @@ MAX_MARKDOWN_BYTES = 50_000
 MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
 
 USAGE = (
-    "Usage: tfbrief [--has-changes] [--format text|markdown] [plan.json]\n"
-    "       python -m tfbrief [--has-changes] [--format text|markdown] [plan.json]\n"
+    "Usage: tfbrief [options] [plan.json]\n"
+    "       python -m tfbrief [options] [plan.json]\n"
     "\n"
-    "  --has-changes        Print true or false (apply gate); not combined with --format\n"
-    "  --format, -f FORMAT  text (default), markdown, or md\n"
-    "  --no-color           Disable ANSI colors (also honors the NO_COLOR environment variable)\n"
-    "  --version, -V        Print the TfBrief version and exit\n"
-    "  --help, -h           Show this help\n"
+    "  --has-changes              Print true or false (apply gate); not combined with --format\n"
+    "  --format, -f FORMAT        text (default), markdown, or md\n"
+    "  --include-actions LIST     Comma-separated filter: replace,delete,update,create,forget,other\n"
+    "  --match PATTERN            Show only resource addresses matching regex (display only)\n"
+    "  --no-color                 Disable ANSI colors (also honors NO_COLOR)\n"
+    "  --version, -V              Print the TfBrief version and exit\n"
+    "  --help, -h                 Show this help\n"
     "\n"
-    "  plan.json            Optional path to a terraform show -json file.\n"
-    "                       If omitted, the plan is read from stdin."
+    "  plan.json                  Optional path to terraform show -json (default: stdin).\n"
+    "                             Filters do not affect --has-changes."
 )
+
+
+def parse_action_filter(raw: str) -> frozenset[str] | None:
+    actions = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    unknown = actions - frozenset(ACTION_ORDER)
+    if unknown:
+        print(
+            f"Unknown --include-actions: {', '.join(sorted(unknown))}",
+            file=sys.stderr,
+        )
+        return None
+    return actions
+
+
+def parse_address_match(raw: str) -> re.Pattern[str] | None:
+    try:
+        return re.compile(raw, re.IGNORECASE)
+    except re.error as error:
+        print(f"Invalid --match pattern: {error}", file=sys.stderr)
+        return None
 
 _color_disabled = False
 
@@ -437,6 +459,25 @@ def iter_changed_outputs(plan: dict[str, Any]) -> Iterable[tuple[str, dict[str, 
             continue
         if change.get("actions") not in (None, [], ["no-op"]):
             yield str(name), change
+
+
+def filter_groups(
+    groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
+    ctx: RenderContext | None,
+) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
+    if ctx is None or (ctx.include_actions is None and ctx.address_pattern is None):
+        return groups
+    filtered: dict[str, list[tuple[str, str, dict[str, Any]]]] = {
+        action: [] for action in STYLES
+    }
+    for action in ACTION_ORDER:
+        if ctx.include_actions is not None and action not in ctx.include_actions:
+            continue
+        for address, resource_type, change in groups.get(action, []):
+            if ctx.address_pattern is not None and not ctx.address_pattern.search(address):
+                continue
+            filtered[action].append((address, resource_type, change))
+    return filtered
 
 
 def group_resources(plan: dict[str, Any]) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
@@ -976,6 +1017,7 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
             "the resource stays in the cloud."
         )
         print()
+    render_markdown_checks(plan)
     if not total:
         if output_changes:
             print(
@@ -1046,6 +1088,8 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
             print()
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.attribute_diffs_capped = True
         print(
             f"*Attribute diffs cap: showing field diffs for {shown} of {total} "
             f"resources; {total - shown} more resource(s) not shown.*"
@@ -1099,6 +1143,8 @@ def parse_args(argv: list[str]) -> Options | None:
     has_changes = False
     no_color = False
     plan_path: str | None = None
+    include_actions: frozenset[str] | None = None
+    address_match: re.Pattern[str] | None = None
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -1108,6 +1154,36 @@ def parse_args(argv: list[str]) -> Options | None:
             continue
         if token == "--no-color":
             no_color = True
+            index += 1
+            continue
+        if token in ("--include-actions", "--actions"):
+            index += 1
+            if index >= len(argv):
+                return None
+            include_actions = parse_action_filter(argv[index])
+            if include_actions is None:
+                return None
+            index += 1
+            continue
+        if token.startswith("--include-actions=") or token.startswith("--actions="):
+            include_actions = parse_action_filter(token.split("=", 1)[1])
+            if include_actions is None:
+                return None
+            index += 1
+            continue
+        if token == "--match":
+            index += 1
+            if index >= len(argv):
+                return None
+            address_match = parse_address_match(argv[index])
+            if address_match is None:
+                return None
+            index += 1
+            continue
+        if token.startswith("--match="):
+            address_match = parse_address_match(token.split("=", 1)[1])
+            if address_match is None:
+                return None
             index += 1
             continue
         if token in ("--format", "-f"):
@@ -1144,6 +1220,8 @@ def parse_args(argv: list[str]) -> Options | None:
         has_changes=has_changes,
         plan_path=plan_path,
         no_color=no_color,
+        include_actions=include_actions,
+        address_match=address_match,
     )
 
 
@@ -1207,9 +1285,9 @@ def main(argv: list[str] | None = None) -> int:
             print(str(plan_has_changes(plan)).lower())
             return 0
         if output_format == "markdown":
-            render_markdown(plan)
+            render_markdown(plan, ctx)
         else:
-            render(plan)
+            render(plan, ctx)
         return 0
     except (TypeError, KeyError, AttributeError, ValueError, IndexError) as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
