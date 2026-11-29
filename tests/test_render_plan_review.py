@@ -1270,8 +1270,9 @@ class TestPlanMetadataAndChecks(unittest.TestCase):
             {"status": "fail", "address": "check.quota", "failure_message": "over limit"},
         ]
         out = render_str(plan)
-        self.assertIn(pr.plan_report_header(plan), out)
-        self.assertIn("CHECK RESULTS", out)
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn(pr.plan_report_header(plan), plain)
+        self.assertIn("CHECK RESULTS", plain)
         self.assertIn("check.quota", out)
 
     def test_checks_render_in_markdown(self):
