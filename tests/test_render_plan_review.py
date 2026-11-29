@@ -359,8 +359,11 @@ class TestStdoutEncoding(unittest.TestCase):
     def test_cp1252_stdout_does_not_crash(self):
         proc = self.run_cli("cp1252")
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-        out = proc.stdout.decode("utf-8")
-        self.assertIn("| ACTION", out)
+        out = proc.stdout.decode("utf-8", "replace")
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        self.assertIn("PLAN SUMMARY", plain)
+        self.assertIn("ACTION", plain)
+        self.assertIn("ATTRIBUTE DIFFS", plain)
 
     def test_utf8_output_is_identical_across_console_encodings(self):
         self.assertEqual(self.run_cli("cp1252").stdout, self.run_cli("utf-8").stdout)
