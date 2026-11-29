@@ -1180,10 +1180,30 @@ class TestModuleGrouping(unittest.TestCase):
 
 
 class TestNoChangesOutput(unittest.TestCase):
-    def test_no_change_text_is_one_green_line_without_tables(self):
+    def test_no_change_text_has_a_green_frame_without_tables(self):
         out = re.sub(r"\x1b\[[0-9;]*m", "", render_str({"resource_changes": []}))
-        self.assertEqual(out.splitlines(), [pr.NO_CHANGE_MESSAGE])
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("╔"))
+        self.assertTrue(lines[1].startswith("║"))
+        self.assertIn(pr.NO_CHANGE_MESSAGE, lines[1])
+        self.assertTrue(lines[1].endswith("║"))
+        self.assertTrue(lines[2].startswith("╚"))
         self.assertNotIn("|", out)
+
+    def test_no_change_text_frame_uses_green_ansi(self):
+        previous_color_state = pr._color_disabled
+        previous_no_color = os.environ.pop("NO_COLOR", None)
+        pr._color_disabled = False
+        try:
+            out = render_str({"resource_changes": []})
+        finally:
+            pr._color_disabled = previous_color_state
+            if previous_no_color is not None:
+                os.environ["NO_COLOR"] = previous_no_color
+        self.assertIn("\x1b[1;32m╔", out)
+        self.assertIn("\x1b[1;32m║", out)
+        self.assertIn("\x1b[1;32m╚", out)
 
     def test_no_change_markdown_is_one_line_without_tables(self):
         out = render_markdown_str({"resource_changes": [], "output_changes": {}})
