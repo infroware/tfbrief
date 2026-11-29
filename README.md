@@ -16,11 +16,16 @@
 <!-- tfbrief-demo:start -->
 ### Example: CI terminal output
 
-Sample plan: [`ci-demo-plan.json`](fixtures/ci-demo-plan.json) (one sample of each resource action).
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`](fixtures/ci-demo-plan.json). CI refreshes this preview and transcript from the formatter's actual ANSI output on pushes to `main` or `master`; the CLI output is unchanged.
 
 ```bash
 python -m tfbrief < fixtures/ci-demo-plan.json
 ```
+
+![Colorized TfBrief CI output](docs/demo.svg)
+
+<details>
+<summary>View or copy the plain-text transcript</summary>
 
 ```text
                                 TfBrief 📋 Terraform 1.9.0
@@ -82,6 +87,8 @@ OUTPUT CHANGES
 | application_gateway_pub… | "20.10.1.5"                  | "20.10.1.8"                  |
 +--------------------------+------------------------------+------------------------------+
 ```
+
+</details>
 <!-- tfbrief-demo:end -->
 
 ## Why TfBrief?

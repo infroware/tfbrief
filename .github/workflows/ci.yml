@@ -70,9 +70,12 @@ jobs:
       - run: test "${{ steps.gate.outputs.has-changes }}" = "true"
 
   readme-demo:
-    name: Verify README terminal example
+    name: Render README CI preview
+    if: github.event_name == 'pull_request'
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,31 +83,42 @@ jobs:
           python-version: "3.12"
       - name: Install package
         run: pip install -e .
-      - name: Regenerate README output example (compare only)
+      - name: Render README output example and color preview
         env:
           PYTHONIOENCODING: utf-8
         run: python scripts/refresh_readme_demo.py
-      - name: Verify README version badges match pyproject.toml
-        run: |
-          python -c "
-          from pathlib import Path
-          import re, sys
-          sys.path.insert(0, 'scripts')
-          from set_version import assert_readme_version_synced, read_pyproject_version
-          version = read_pyproject_version()
-          readme = Path('README.md').read_text(encoding='utf-8')
-          assert 'badge/PyPI-' + version in readme or f'PyPI-{version}-' in readme, (
-              'README PyPI badge label must match pyproject.toml; run set_version or refresh_readme_demo'
-          )
-          assert_readme_version_synced(readme, version)
-          "
-      - name: Fail if README output example is stale
+      - name: Confirm color preview was rendered
+        run: test -s docs/demo.svg
+
+  refresh-readme-demo:
+    name: Refresh README CI preview
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e .
+      - name: Regenerate README transcript and color preview
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/refresh_readme_demo.py
+      - name: Commit refreshed README preview
         run: |
           set -euo pipefail
-          if git diff --quiet README.md; then
-            echo "README terminal example is up to date."
+          if git diff --quiet -- README.md docs/demo.svg; then
+            echo "README transcript and color preview are current."
             exit 0
           fi
-          echo "::error::README terminal example is out of date. Run: python scripts/refresh_readme_demo.py"
-          git diff --stat README.md
-          exit 1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md docs/demo.svg
+          git commit -m "docs: refresh generated CI output preview [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
