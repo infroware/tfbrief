@@ -52,6 +52,31 @@ terraform show -json tfplan | tfbrief
 
 That prints the summary panel, resource table, and attribute diffs (see example above).
 
+### Markdown (pull request summaries)
+
+For PR comments or `GITHUB_STEP_SUMMARY`, emit Markdown instead of ANSI terminal output:
+
+```bash
+terraform show -json tfplan | tfbrief --format markdown
+```
+
+Short form: `--format=markdown` or `--format md`.
+
+**Saving Markdown to a file on Windows:** In [Windows PowerShell 5.1](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_redirection), `>` / `>>` use Unicode (often UTF-16 LE), not the process stdout encoding — `PYTHONIOENCODING` alone does not fix that. Prefer one of:
+
+```powershell
+Get-Content plan.json | python -m tfbrief --format markdown | Out-File -Encoding utf8 plan-summary.md
+```
+
+```bash
+# Git Bash or WSL
+terraform show -json tfplan | tfbrief --format markdown > plan-summary.md
+```
+
+See [about_Character_Encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding). Linux runners (`GITHUB_STEP_SUMMARY`, `>>`) use UTF-8 by default.
+
+**Try on GitHub before a PyPI release:** copy [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml) into another repo’s `.github/workflows/`, set `TFBRIEF_GIT_REF` to the TfBrief branch you pushed, open a PR or run `workflow_dispatch`, then check the job **Summary** and the PR comment.
+
 ### Optional: `--has-changes` (apply gate)
 
 Same JSON input, different output — **no** formatted report. Stdout is only `true` or `false` so scripts can skip apply when the plan is empty:
@@ -82,6 +107,16 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
   with:
     python-version: "3.12"
 - run: pip install -q tfbrief && terraform show -json tfplan | tfbrief
+```
+
+Post a Markdown plan summary on pull requests: use [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml). It appends to `GITHUB_STEP_SUMMARY`, **updates one PR comment** (marker `<!-- tfbrief-plan-summary:v1 -->`), skips comments on **fork PRs** (read-only token), and tolerates comment permission errors.
+
+Or append to the job summary:
+
+```yaml
+- run: |
+    echo '## Terraform plan' >> $GITHUB_STEP_SUMMARY
+    terraform show -json tfplan | tfbrief --format markdown >> $GITHUB_STEP_SUMMARY
 ```
 
 Add `--has-changes` in a separate step only when a later step should run `terraform apply` conditionally.

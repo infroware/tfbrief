@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import sys
@@ -232,7 +233,8 @@ def resource_table_width(groups: dict[str, list]) -> int:
         for resources in groups.values()
         for address, _, _ in resources[:MAX_RESOURCES_SHOWN]
     ]
-    resource_width = max(len("RESOURCE ADDRESS"), *(len(address) for address in addresses))
+    longest = max((len(address) for address in addresses), default=0)
+    resource_width = max(len("RESOURCE ADDRESS"), longest)
     resource_width = min(resource_width, PANEL_WIDTH + 2 - action_width - 7)
     return action_width + resource_width + 7
 
@@ -362,30 +364,208 @@ def render(plan: dict[str, Any]) -> None:
     if groups["forget"]:
         print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
     if not total:
-        print("No resource changes. The infrastructure is already up to date.")
+        output_changes = sum(
+            change.get("actions") not in (None, [], ["no-op"])
+            for change in plan.get("output_changes", {}).values()
+        )
+        if output_changes:
+            print("No resource changes. Output values changed.")
+        else:
+            print("No resource changes. The infrastructure is already up to date.")
         return
     print()
     render_resource_table(groups, aligned_width)
     render_attribute_diffs(groups)
 
 
+def md_cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\n", " ")
+
+
+def md_html_text(value: str) -> str:
+    """Escape table cell text for safe use inside HTML tags in GitHub Markdown."""
+    return html.escape(md_cell(value), quote=False)
+
+
+def md_action_label(action: str) -> str:
+    icon, _, label = STYLES[action]
+    return f"{icon} **{label}**"
+
+
+def markdown_distribution_bar(groups: dict[str, list], total: int) -> str:
+    """Emoji strip matching the terminal summary bar (GitHub-safe, no ANSI)."""
+    if not total:
+        return ""
+    active = [action for action in STYLES if groups[action]]
+    exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
+    segments = {action: int(exact[action]) for action in active}
+    remaining = BAR_WIDTH - sum(segments.values())
+    for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[
+        :remaining
+    ]:
+        segments[action] += 1
+    return "".join(STYLES[action][0] * segments[action] for action in active)
+
+
+def render_markdown(plan: dict[str, Any]) -> None:
+    """Render plan summary as Markdown (for PR comments and job summaries)."""
+    groups = group_resources(plan)
+    total = sum(map(len, groups.values()))
+    output_changes = sum(
+        change.get("actions") not in (None, [], ["no-op"])
+        for change in plan.get("output_changes", {}).values()
+    )
+
+    print("## TfBrief plan summary")
+    print()
+    if total:
+        bar = markdown_distribution_bar(groups, total)
+        if bar:
+            print(bar)
+            print()
+        print(f"**Resource changes:** {total}")
+        print()
+        print("| Action | Count | Share |")
+        print("| --- | ---: | ---: |")
+        for action, (_, _, _label) in STYLES.items():
+            if action == "other" and not groups[action]:
+                continue
+            count = len(groups[action])
+            share = (count / total * 100) if total else 0
+            print(f"| {md_action_label(action)} | {count} | {share:.1f}% |")
+        print()
+    if output_changes:
+        print(f"📤 **Output changes:** {output_changes}")
+        print()
+    if groups["forget"]:
+        print(
+            "> 🔵 **Note:** Stop managing removes Terraform tracking only; "
+            "the resource stays in the cloud."
+        )
+        print()
+    if not total:
+        if output_changes:
+            print(
+                "No resource changes. **Output values changed** — "
+                "review outputs in the Terraform plan before apply."
+            )
+        else:
+            print("No resource changes. The infrastructure is already up to date.")
+        return
+
+    print("### Resource actions")
+    print()
+    print("| Action | Resource address |")
+    print("| --- | --- |")
+    shown = 0
+    for action, resources in groups.items():
+        for address, _, _ in resources:
+            if shown >= MAX_RESOURCES_SHOWN:
+                break
+            print(f"| {md_action_label(action)} | {md_cell(address)} |")
+            shown += 1
+        if shown >= MAX_RESOURCES_SHOWN:
+            break
+    if total > shown:
+        print()
+        print(
+            f"*Resource list cap: showing {shown} of {total}; "
+            f"{total - shown} more resource(s) not shown.*"
+        )
+    print()
+
+    if not (groups["update"] or groups["replace"]):
+        return
+
+    print("### Attribute changes")
+    print()
+    for action in ("replace", "update"):
+        resources = groups[action]
+        _, _, label = STYLES[action]
+        icon = STYLES[action][0]
+        for address, resource_type, change in resources:
+            fields = list(changed_fields(change))
+            print(
+                f"#### {icon} {label} — `{md_cell(resource_type)}` — `{md_cell(address)}`"
+            )
+            print()
+            if not fields:
+                print("_No known field-level differences._")
+                print()
+                continue
+            print("| Attribute | 🔴 Before | 🟢 After |")
+            print("| --- | --- | --- |")
+            for path, old, new in fields[:MAX_FIELDS_SHOWN]:
+                print(
+                    f"| {md_cell(path)} | <del>{md_html_text(old)}</del> "
+                    f"| <strong>{md_html_text(new)}</strong> |"
+                )
+            if len(fields) > MAX_FIELDS_SHOWN:
+                print()
+                print(f"*{len(fields) - MAX_FIELDS_SHOWN} more attribute(s) not shown.*")
+            print()
+
+
+def parse_args(argv: list[str]) -> tuple[str, bool] | None:
+    """Return (output_format, has_changes) or None on invalid input."""
+    output_format = "text"
+    has_changes = False
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--has-changes":
+            has_changes = True
+            index += 1
+            continue
+        if token in ("--format", "-f"):
+            index += 1
+            if index >= len(argv):
+                return None
+            output_format = argv[index].lower()
+            index += 1
+            continue
+        if token.startswith("--format="):
+            output_format = token.split("=", 1)[1].lower()
+            index += 1
+            continue
+        return None
+    if has_changes and output_format != "text":
+        return None
+    if output_format not in ("text", "markdown", "md"):
+        return None
+    if output_format == "md":
+        output_format = "markdown"
+    return output_format, has_changes
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:] if argv is None else argv
-    if args not in ([], ["--has-changes"]):
-        print("Usage: tfbrief [--has-changes]", file=sys.stderr)
-        print("       python -m tfbrief [--has-changes]", file=sys.stderr)
+    parsed = parse_args(args)
+    if parsed is None:
+        print(
+            "Usage: tfbrief [--has-changes] [--format text|markdown]",
+            file=sys.stderr,
+        )
+        print(
+            "       python -m tfbrief [--has-changes] [--format text|markdown]",
+            file=sys.stderr,
+        )
         return 2
+    output_format, has_changes = parsed
     try:
         plan = json.load(sys.stdin)
     except json.JSONDecodeError as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
         return 1
-    if args == ["--has-changes"]:
+    if has_changes:
         print(str(plan_has_changes(plan)).lower())
         return 0
-    render(plan)
+    if output_format == "markdown":
+        render_markdown(plan)
+    else:
+        render(plan)
     return 0
 
 

@@ -40,6 +40,13 @@ def render_str(plan):
     return buf.getvalue()
 
 
+def render_markdown_str(plan):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        pr.render_markdown(plan)
+    return buf.getvalue()
+
+
 class TestUnionSensitiveMask(unittest.TestCase):
     def test_before_side_redacted_when_only_after_mask_marks(self):
         plan = plan_with(
@@ -335,6 +342,108 @@ class TestStdoutEncoding(unittest.TestCase):
 
     def test_utf8_output_is_identical_across_console_encodings(self):
         self.assertEqual(self.run_cli("cp1252").stdout, self.run_cli("utf-8").stdout)
+
+
+class TestMarkdownOutput(unittest.TestCase):
+    def test_markdown_has_summary_tables(self):
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {"x": 1},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="aws_s3_bucket.example",
+        )
+        out = render_markdown_str(plan)
+        self.assertIn("## TfBrief plan summary", out)
+        self.assertIn("🟢 **CREATE**", out)
+        self.assertIn("🟢🟢", out)
+        self.assertIn("### Resource actions", out)
+        self.assertIn("aws_s3_bucket.example", out)
+        self.assertNotIn("\u256d", out)
+
+    def test_markdown_escapes_html_in_attribute_cells(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"note": "<b>old</b> & \"x\""},
+                "after": {"note": "<script>alert(1)</script>"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertIn("&lt;b&gt;old&lt;/b&gt;", out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", out)
+        self.assertNotIn("<script>alert(1)</script>", out)
+
+    def test_markdown_redacts_secrets(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"api_token": "old-secret"},
+                "after": {"api_token": "new-secret"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertNotIn("old-secret", out)
+        self.assertNotIn("new-secret", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_main_format_markdown_flag(self):
+        stdin, sys.stdin = sys.stdin, io.StringIO(
+            json.dumps(
+                plan_with(
+                    {
+                        "actions": ["create"],
+                        "before": None,
+                        "after": {"x": 1},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    }
+                )
+            )
+        )
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = pr.main(["--format", "markdown"])
+            self.assertEqual(rc, 0)
+            self.assertIn("## TfBrief plan summary", buf.getvalue())
+        finally:
+            sys.stdin = stdin
+
+    def test_has_changes_and_markdown_is_rejected(self):
+        self.assertIsNone(pr.parse_args(["--has-changes", "--format", "markdown"]))
+
+    def test_markdown_output_only_plan(self):
+        plan = {
+            "resource_changes": [],
+            "output_changes": {"endpoint": {"actions": ["update"]}},
+        }
+        out = render_markdown_str(plan)
+        self.assertIn("**Output changes:** 1", out)
+        self.assertIn("Output values changed", out)
+        self.assertNotIn("already up to date", out)
+        self.assertNotIn("### Resource actions", out)
+
+    def test_terminal_output_only_plan(self):
+        plan = {
+            "resource_changes": [],
+            "output_changes": {"endpoint": {"actions": ["update"]}},
+        }
+        out = render_str(plan)
+        self.assertIn("Output values changed", out)
+        self.assertIn("OUTPUT CHANGES", out)
+        self.assertNotIn("already up to date", out)
 
 
 class TestMain(unittest.TestCase):
