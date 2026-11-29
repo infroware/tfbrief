@@ -1,7 +1,7 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/badge/PyPI-0.1.10-3775A9?logo=pypi&logoColor=white&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
 
 **TfBrief** is a **dependency-free** Python package that formats [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) into **human-readable CI logs** and **Markdown for pull-request reviews**: summary panels, resource actions, and attribute diffs—no jq scripts and no third-party runtime deps (stdlib only).
 
@@ -14,11 +14,81 @@
 **Install from PyPI:** [pypi.org/project/tfbrief](https://pypi.org/project/tfbrief/)
 
 <!-- tfbrief-demo:start -->
-### Example output
+### Example: CI terminal output
 
-Sample plan: [`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v0.1.10/fixtures/minimal-plan.json).
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`](fixtures/ci-demo-plan.json). The colorized view below is generated from the command's ANSI output (not a screenshot).
 
-![TfBrief terminal output: summary, resource actions, and attribute diffs](https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v0.1.10/docs/demo.png)
+```bash
+python -m tfbrief < fixtures/ci-demo-plan.json
+```
+
+![Colorized TfBrief CI output](docs/demo.svg)
+
+<details>
+<summary>View or copy the plain-text transcript</summary>
+
+```text
+                                TfBrief 📋 Terraform 1.9.0
++-------------------+-------+------------------------------------------------------------+
+| ACTION            | COUNT | RESOURCE / OUTPUT                                          |
++-------------------+-------+------------------------------------------------------------+
+| 🟣 REPLACE        | 1     | azurerm_linux_virtual_machine.app                          |
++-------------------+-------+------------------------------------------------------------+
+| 🔴 DELETE         | 1     | azurerm_public_ip.legacy                                   |
++-------------------+-------+------------------------------------------------------------+
+| 🟡 UPDATE         | 1     | azurerm_storage_account.legacy                             |
++-------------------+-------+------------------------------------------------------------+
+| 🟢 CREATE         | 1     | azurerm_resource_group.core                                |
++-------------------+-------+------------------------------------------------------------+
+| 🔵 STOP MANAGING  | 1     | azurerm_network_interface.orphan                           |
++-------------------+-------+------------------------------------------------------------+
+| 📤 OUTPUT CHANGES | 1     | application_gateway_public_ip                              |
++-------------------+-------+------------------------------------------------------------+
+🔵  Stop managing removes Terraform tracking. The resource stays in place.
+╔════════════════════════════════════════════════════════════════════════════════════════╗
+║         ⚠️  2 DESTRUCTIVE CHANGES (REPLACE / DELETE) — REVIEW BEFORE APPLY  🔥         ║
+╚════════════════════════════════════════════════════════════════════════════════════════╝
+
+
+ATTRIBUTE DIFFS
+🟣 REPLACE  azurerm_linux_virtual_machine  azurerm_linux_virtual_machine.app
++--------------------------+------------------------------+------------------------------+
+| ATTRIBUTE                | BEFORE                       | AFTER                        |
++--------------------------+------------------------------+------------------------------+
+| id                       | (not set)                    | (known after apply)          |
++--------------------------+------------------------------+------------------------------+
+| size                     | "Standard_D2s_v3"            | "Standard_D4s_v3"            |
++--------------------------+------------------------------+------------------------------+
+| zone                     | "1"                          | "2"                          |
++--------------------------+------------------------------+------------------------------+
+
+🟡 UPDATE  azurerm_storage_account  azurerm_storage_account.legacy
++--------------------------+------------------------------+------------------------------+
+| ATTRIBUTE                | BEFORE                       | AFTER                        |
++--------------------------+------------------------------+------------------------------+
+| account_replication_type | "LRS"                        | "GRS"                        |
++--------------------------+------------------------------+------------------------------+
+| tags.env                 | "dev"                        | "staging"                    |
++--------------------------+------------------------------+------------------------------+
+
+🔵 STOP MANAGING  azurerm_network_interface  azurerm_network_interface.orphan
++--------------------------+------------------------------+------------------------------+
+| ATTRIBUTE                | BEFORE                       | AFTER                        |
++--------------------------+------------------------------+------------------------------+
+| name                     | "nic-legacy-imported"        | (not set)                    |
++--------------------------+------------------------------+------------------------------+
+
+
+OUTPUT CHANGES
+📤  OUTPUT  application_gateway_public_ip
++--------------------------+------------------------------+------------------------------+
+| ATTRIBUTE                | BEFORE                       | AFTER                        |
++--------------------------+------------------------------+------------------------------+
+| application_gateway_pub… | "20.10.1.5"                  | "20.10.1.8"                  |
++--------------------------+------------------------------+------------------------------+
+```
+
+</details>
 <!-- tfbrief-demo:end -->
 
 ## Why TfBrief?
@@ -54,7 +124,7 @@ terraform show -json tfplan | tfbrief
 tfbrief plan.json
 ```
 
-That prints the summary panel, resource table, and attribute diffs for creates, updates, replacements, deletes, and outputs (see example above).
+That prints a plan summary with per-action counts and resources, followed by attribute diffs for creates, updates, replacements, deletes, and outputs (see example above).
 
 `tfbrief --help` and `tfbrief --version` are available. Set `NO_COLOR=1` or pass `--no-color` to disable ANSI colors.
 

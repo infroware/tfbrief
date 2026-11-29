@@ -11,23 +11,108 @@ ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "src" / "tfbrief" / "__init__.py"
 PYPROJECT = ROOT / "pyproject.toml"
 README = ROOT / "README.md"
+ACTION_YML = ROOT / ".github" / "actions" / "tfbrief" / "action.yml"
 
-# Bust GitHub camo / shields CDN caches after each release (same URL otherwise sticks for hours).
-_SHIELDS_PKG_VERSION = re.compile(
-    r"(https://img\.shields\.io/pypi/[^)]+?)(?:&pkg_version=[^&)\s]+)?(\)|])",
+_PYPI_BADGE = re.compile(
+    r"\[!\[PyPI version\]\(https://img\.shields\.io/[^)]+\)\]\(https://pypi\.org/project/tfbrief/\)"
+)
+_PYTHON_BADGE = re.compile(
+    r"\[!\[Python\]\(https://img\.shields\.io/pypi/pyversions/tfbrief\.svg[^)]*\)\]\(https://pypi\.org/project/tfbrief/\)"
 )
 _DEMO_PNG = re.compile(
-    r"!\[[^\]]*\]\(https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.png\)",
+    r"!\[[^\]]*\]\(https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.png\)"
 )
 _DEMO_FIXTURE = re.compile(
-    r"\[.minimal-plan\.json.\]\(https://github\.com/infroware/tfbrief/blob/v[^/]+/fixtures/minimal-plan\.json\)",
+    r"\[.minimal-plan\.json.\]\(https://github\.com/infroware/tfbrief/blob/v[^/]+/fixtures/minimal-plan\.json\)"
 )
+_ACTION_REF = re.compile(r"(infroware/tfbrief/\.github/actions/tfbrief@)v[\d.]+")
+_PACKAGE_DEFAULT = re.compile(r'(default: tfbrief==)[\d.]+')
+_PIN_LINE = re.compile(
+    r"Pin the `@v[\d.]+` ref to a release tag\. The action defaults to `package: tfbrief==[\d.]+`\."
+)
+
+
+def read_pyproject_version() -> str:
+    text = PYPROJECT.read_text(encoding="utf-8")
+    match = re.search(r'^version = "([^"]+)"', text, flags=re.M)
+    if not match:
+        raise ValueError("Could not read version from pyproject.toml")
+    return match.group(1)
 
 
 def _demo_png_markdown(version: str) -> str:
     alt = "TfBrief terminal output: summary, resource actions, and attribute diffs"
     url = f"https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v{version}/docs/demo.png"
     return f"![{alt}]({url})"
+
+
+def pypi_badge_markdown(version: str) -> str:
+    """Static shields badge: version is in the URL so GitHub camo cache tracks releases."""
+    badge = (
+        f"https://img.shields.io/badge/PyPI-{version}-3775A9"
+        f"?logo=pypi&logoColor=white&pkg_version={version}"
+    )
+    return f"[![PyPI version]({badge})](https://pypi.org/project/tfbrief/)"
+
+
+def python_badge_markdown(version: str) -> str:
+    badge = (
+        f"https://img.shields.io/pypi/pyversions/tfbrief.svg"
+        f"?logo=python&logoColor=white&pkg_version={version}"
+    )
+    return f"[![Python]({badge})](https://pypi.org/project/tfbrief/)"
+
+
+def apply_readme_version(readme: str, version: str) -> str:
+    """Sync README pins (badges, demo URLs, action examples) to a release version."""
+    readme, n_pypi = re.subn(_PYPI_BADGE, pypi_badge_markdown(version), readme, count=1)
+    if n_pypi == 0:
+        # Legacy dynamic /pypi/v/ badge → static label badge.
+        legacy = re.compile(
+            r"\[!\[PyPI version\]\(https://img\.shields\.io/pypi/v/tfbrief\.svg[^)]*\)\]\(https://pypi\.org/project/tfbrief/\)"
+        )
+        readme, _ = re.subn(legacy, pypi_badge_markdown(version), readme, count=1)
+
+    readme, _ = re.subn(_PYTHON_BADGE, python_badge_markdown(version), readme, count=1)
+    readme, _ = re.subn(_DEMO_PNG, _demo_png_markdown(version), readme)
+    readme, _ = re.subn(
+        _DEMO_FIXTURE,
+        f"[`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v{version}/fixtures/minimal-plan.json)",
+        readme,
+    )
+    readme, _ = re.subn(
+        r'<img src="https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.(svg|png)"[^>]*/>',
+        _demo_png_markdown(version),
+        readme,
+    )
+    readme, _ = re.subn(_ACTION_REF, lambda m: f"{m.group(1)}v{version}", readme)
+    readme, _ = re.subn(
+        _PIN_LINE,
+        f"Pin the `@v{version}` ref to a release tag. The action defaults to `package: tfbrief=={version}`.",
+        readme,
+        count=1,
+    )
+    return readme
+
+
+def apply_action_default(version: str) -> None:
+    if not ACTION_YML.is_file():
+        return
+    text = ACTION_YML.read_text(encoding="utf-8")
+    text, n = re.subn(_PACKAGE_DEFAULT, lambda m: f"{m.group(1)}{version}", text, count=1)
+    if n == 1:
+        ACTION_YML.write_text(text, encoding="utf-8", newline="\n")
+
+
+def assert_readme_version_synced(readme: str, version: str) -> None:
+    """Raise AssertionError when README badge cache keys drift from pyproject."""
+    expected = f"pkg_version={version}"
+    if expected not in readme:
+        raise AssertionError(
+            f"README missing {expected!r}. Run: python scripts/set_version.py {version}"
+        )
+    if f"tfbrief@v{version}" not in readme:
+        raise AssertionError(f"README action refs not pinned to v{version}")
 
 
 def main() -> int:
@@ -67,25 +152,10 @@ def main() -> int:
 
     if README.is_file():
         readme = README.read_text(encoding="utf-8")
-        readme, n = re.subn(
-            _SHIELDS_PKG_VERSION,
-            rf"\1&pkg_version={version}\2",
-            readme,
-        )
-        readme, _ = re.subn(_DEMO_PNG, _demo_png_markdown(version), readme)
-        readme, _ = re.subn(
-            _DEMO_FIXTURE,
-            f"[`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v{version}/fixtures/minimal-plan.json)",
-            readme,
-        )
-        # Legacy HTML demo block → markdown PNG (PyPI does not show SVG inside <details>).
-        readme, _ = re.subn(
-            r'<img src="https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.(svg|png)"[^>]*/>',
-            _demo_png_markdown(version),
-            readme,
-        )
+        readme = apply_readme_version(readme, version)
         README.write_text(readme, encoding="utf-8", newline="\n")
 
+    apply_action_default(version)
     print(version)
     return 0
 

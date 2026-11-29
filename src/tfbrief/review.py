@@ -10,8 +10,14 @@ import os
 import re
 import sys
 from contextlib import redirect_stdout
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Iterable, NamedTuple
+
+ACTION_ORDER = ("replace", "delete", "update", "create", "forget", "other")
+DESTRUCTIVE_ACTIONS = frozenset({"replace", "delete"})
+# Create/delete are listed in the summary table only; field-level tables add noise.
+ACTIONS_WITHOUT_ATTRIBUTE_DETAILS = frozenset({"create", "delete"})
 
 STYLES = {
     "replace": ("\U0001f7e3", "35", "REPLACE"),
@@ -67,25 +73,48 @@ _MISSING = object()
 # Keep CI log output readable without horizontal scrolling in Azure DevOps and
 # GitHub Actions. Resource and diff tables use this same compact width budget.
 PANEL_WIDTH = 96
-BAR_WIDTH = 30
 MAX_RESOURCES_SHOWN = 50
 MAX_FIELDS_SHOWN = 40
 MAX_MARKDOWN_BYTES = 50_000
 MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
+NO_CHANGE_MESSAGE = "🟢 🎉 No changes — Terraform is chilling. 🦥✨"
+TFBRIEF_HEADER_EMOJI = "📋"
 
 USAGE = (
-    "Usage: tfbrief [--has-changes] [--format text|markdown] [plan.json]\n"
-    "       python -m tfbrief [--has-changes] [--format text|markdown] [plan.json]\n"
+    "Usage: tfbrief [options] [plan.json]\n"
+    "       python -m tfbrief [options] [plan.json]\n"
     "\n"
-    "  --has-changes        Print true or false (apply gate); not combined with --format\n"
-    "  --format, -f FORMAT  text (default), markdown, or md\n"
-    "  --no-color           Disable ANSI colors (also honors the NO_COLOR environment variable)\n"
-    "  --version, -V        Print the TfBrief version and exit\n"
-    "  --help, -h           Show this help\n"
+    "  --has-changes              Print true or false (apply gate); not combined with --format\n"
+    "  --format, -f FORMAT        text (default), markdown, or md\n"
+    "  --include-actions LIST     Comma-separated filter: replace,delete,update,create,forget,other\n"
+    "  --match PATTERN            Show only resource addresses matching regex (display only)\n"
+    "  --no-color                 Disable ANSI colors (also honors NO_COLOR)\n"
+    "  --version, -V              Print the TfBrief version and exit\n"
+    "  --help, -h                 Show this help\n"
     "\n"
-    "  plan.json            Optional path to a terraform show -json file.\n"
-    "                       If omitted, the plan is read from stdin."
+    "  plan.json                  Optional path to terraform show -json (default: stdin).\n"
+    "                             Filters do not affect --has-changes."
 )
+
+
+def parse_action_filter(raw: str) -> frozenset[str] | None:
+    actions = frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
+    unknown = actions - frozenset(ACTION_ORDER)
+    if unknown:
+        print(
+            f"Unknown --include-actions: {', '.join(sorted(unknown))}",
+            file=sys.stderr,
+        )
+        return None
+    return actions
+
+
+def parse_address_match(raw: str) -> re.Pattern[str] | None:
+    try:
+        return re.compile(raw, re.IGNORECASE)
+    except re.error as error:
+        print(f"Invalid --match pattern: {error}", file=sys.stderr)
+        return None
 
 _color_disabled = False
 
@@ -97,6 +126,43 @@ class Options(NamedTuple):
     show_help: bool = False
     show_version: bool = False
     no_color: bool = False
+    include_actions: frozenset[str] | None = None
+    address_match: re.Pattern[str] | None = None
+
+
+@dataclass
+class RenderContext:
+    include_actions: frozenset[str] | None = None
+    address_pattern: re.Pattern[str] | None = None
+    redaction_count: int = 0
+    resources_list_capped: bool = field(default=False)
+    attribute_diffs_capped: bool = field(default=False)
+    output_list_capped: bool = field(default=False)
+    markdown_truncated: bool = field(default=False)
+
+    @classmethod
+    def from_options(cls, options: Options) -> RenderContext:
+        return cls(
+            include_actions=options.include_actions,
+            address_pattern=options.address_match,
+        )
+
+
+_active_render: RenderContext | None = None
+
+
+def module_path(address: str) -> str:
+    """Terraform module prefix from a resource address (root if unmodule)."""
+    segments = address.split(".")
+    modules: list[str] = []
+    index = 0
+    while index < len(segments):
+        if segments[index] == "module" and index + 1 < len(segments):
+            modules.append(f"module.{segments[index + 1]}")
+            index += 2
+        else:
+            break
+    return ".".join(modules) if modules else "(root)"
 
 
 def disable_color() -> None:
@@ -248,12 +314,16 @@ def display_value(
         or marked(sensitive_mask, path)
         or path_looks_secret(path, resource_type)
     ):
+        if _active_render is not None:
+            _active_render.redaction_count += 1
         return HIDDEN_VALUE
     if unknown_mask is not None and marked(unknown_mask, path):
         return "(known after apply)"
     if value is _MISSING:
         return "(not set)"
     if value_looks_secret(value):
+        if _active_render is not None:
+            _active_render.redaction_count += 1
         return HIDDEN_VALUE
     return plain(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
@@ -341,23 +411,38 @@ def color(value: str, shade: str) -> str:
     return f"\033[1;{shade}m{value}\033[0m"
 
 
-def panel_border(left: str, right: str, width: int) -> str:
-    horizontal = "\u2500"
-    return color(left + horizontal * width + right, "36")
+def display_width(value: str) -> int:
+    plain_value = re.sub(r"\033\[[0-9;]*m", "", value)
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in plain_value)
 
 
-def panel_line(value: str, visible_width: int, width: int) -> None:
-    vertical = "\u2502"
-    edge = color(vertical, "36")
-    padding = " " * (width - visible_width - 2)
-    print(f"{edge} {value}{padding} {edge}")
+def render_table(
+    headers: list[str],
+    rows: list[list[str]],
+    widths: list[int],
+    row_colors: list[list[str | None]] | None = None,
+) -> None:
+    """Print a compact table with a complete horizontal grid."""
+    border = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
 
+    def line(cells: list[str], shades: list[str | None] | None = None) -> None:
+        padded: list[str] = []
+        for index, width in enumerate(widths):
+            value = cells[index]
+            if display_width(value) > width:
+                value = compact(value, width)
+            value = value + " " * max(0, width - display_width(value))
+            shade = shades[index] if shades else None
+            padded.append(color(value, shade) if shade else value)
+        print("| " + " | ".join(padded) + " |")
 
-def panel_line_centered(plain: str, width: int, shade: str = "36") -> None:
-    text_width = len(plain)
-    left = (width - text_width) // 2
-    value = (" " * left) + color(plain, shade)
-    panel_line(value, left + text_width, width)
+    print(border)
+    line(headers, ["36"] * len(headers))
+    print(border)
+    for index, row in enumerate(rows):
+        shades = row_colors[index] if row_colors and index < len(row_colors) else None
+        line(row, shades)
+        print(border)
 
 
 def classify_action(actions: list[str]) -> str:
@@ -394,6 +479,25 @@ def iter_changed_outputs(plan: dict[str, Any]) -> Iterable[tuple[str, dict[str, 
             yield str(name), change
 
 
+def filter_groups(
+    groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
+    ctx: RenderContext | None,
+) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
+    if ctx is None or (ctx.include_actions is None and ctx.address_pattern is None):
+        return groups
+    filtered: dict[str, list[tuple[str, str, dict[str, Any]]]] = {
+        action: [] for action in STYLES
+    }
+    for action in ACTION_ORDER:
+        if ctx.include_actions is not None and action not in ctx.include_actions:
+            continue
+        for address, resource_type, change in groups.get(action, []):
+            if ctx.address_pattern is not None and not ctx.address_pattern.search(address):
+                continue
+            filtered[action].append((address, resource_type, change))
+    return filtered
+
+
 def group_resources(plan: dict[str, Any]) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
     groups: dict[str, list[tuple[str, str, dict[str, Any]]]] = {action: [] for action in STYLES}
     for resource in resource_changes_list(plan):
@@ -420,9 +524,168 @@ def group_resources(plan: dict[str, Any]) -> dict[str, list[tuple[str, str, dict
 def iter_changed_resources(
     groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
 ) -> Iterable[tuple[str, str, str, dict[str, Any]]]:
-    for action, resources in groups.items():
-        for address, resource_type, change in resources:
+    for action in ACTION_ORDER:
+        for address, resource_type, change in groups.get(action, []):
             yield action, address, resource_type, change
+
+
+def iter_attribute_diff_resources(
+    groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
+) -> Iterable[tuple[str, str, str, dict[str, Any]]]:
+    for item in iter_changed_resources(groups):
+        if item[0] not in ACTIONS_WITHOUT_ATTRIBUTE_DETAILS:
+            yield item
+
+
+def attribute_diff_resource_count(groups: dict[str, list]) -> int:
+    return sum(1 for _ in iter_attribute_diff_resources(groups))
+
+
+def destructive_change_count(groups: dict[str, list]) -> int:
+    return sum(len(groups.get(action, [])) for action in DESTRUCTIVE_ACTIONS)
+
+
+def render_destructive_banner(groups: dict[str, list]) -> None:
+    count = destructive_change_count(groups)
+    if not count:
+        return
+    inner_width = TABLE_OUTER_WIDTH - 2
+    message = (
+        f"\u26a0\ufe0f  {count} DESTRUCTIVE CHANGES (REPLACE / DELETE) "
+        "\u2014 REVIEW BEFORE APPLY  \U0001f525"
+    )
+    left = max(0, (inner_width - display_width(message)) // 2)
+    content = " " * left + message
+    content += " " * max(0, inner_width - display_width(content))
+    print(color("\u2554" + "\u2550" * inner_width + "\u2557", "31"))
+    print(color("\u2551" + content + "\u2551", "31"))
+    print(color("\u255a" + "\u2550" * inner_width + "\u255d", "31"))
+
+
+def plan_report_header(plan: dict[str, Any]) -> str:
+    version = plan.get("terraform_version")
+    if isinstance(version, str) and version.strip():
+        return f"TfBrief {TFBRIEF_HEADER_EMOJI} Terraform {version.strip()}"
+    return f"TfBrief {TFBRIEF_HEADER_EMOJI}"
+
+
+def print_plan_header(plan: dict[str, Any]) -> None:
+    """Centered title with bold package name (plain width matches summary table)."""
+    text = plan_report_header(plan)
+    pad = max(0, (TABLE_OUTER_WIDTH - display_width(text)) // 2)
+    prefix = " " * pad
+    if not use_color():
+        print(prefix + text)
+        return
+    bold_name = "\033[1;36mTfBrief\033[0m"
+    rest = text[len("TfBrief") :]
+    dim = f"\033[36m{rest}\033[0m" if rest else ""
+    print(prefix + bold_name + dim)
+
+
+def markdown_plan_title(plan: dict[str, Any]) -> str:
+    version = plan.get("terraform_version")
+    if isinstance(version, str) and version.strip():
+        ver = md_html_text(version.strip())
+        body = f"{TFBRIEF_HEADER_EMOJI} **TfBrief** · Terraform {ver}"
+    else:
+        body = f"{TFBRIEF_HEADER_EMOJI} **TfBrief**"
+    return f'<p align="center">{body}</p>'
+
+
+def render_check_results(plan: dict[str, Any]) -> None:
+    results = plan.get("check_results")
+    if not isinstance(results, list) or not results:
+        return
+    print()
+    print(color("CHECK RESULTS", "36"))
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        status = plain(item.get("status", "unknown"))
+        address = plain(item.get("address") or item.get("name", "check"))
+        shade = "32" if status.lower() == "pass" else "31"
+        print(color(f"  {status.upper():6}  {address}", shade))
+        message = item.get("failure_message") or item.get("error")
+        if message:
+            print(f"         {compact(plain(message), PANEL_WIDTH - 9)}")
+
+
+def render_markdown_checks(plan: dict[str, Any]) -> None:
+    results = plan.get("check_results")
+    if not isinstance(results, list) or not results:
+        return
+    print("### Check results")
+    print()
+    print("| Status | Check |")
+    print("| --- | --- |")
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        status = md_html_text(plain(item.get("status", "unknown")))
+        address = md_html_text(plain(item.get("address") or item.get("name", "check")))
+        print(f"| **{status}** | {address} |")
+    print()
+
+
+def render_render_footers(ctx: RenderContext, groups: dict[str, list], plan: dict[str, Any]) -> None:
+    lines: list[str] = []
+    total_resources = sum(map(len, groups.values()))
+    if ctx.resources_list_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Resource list: showed {MAX_RESOURCES_SHOWN} of {total_resources} "
+            f"({total_resources - MAX_RESOURCES_SHOWN} hidden by cap)."
+        )
+    if ctx.attribute_diffs_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Attribute diffs: capped at {MAX_RESOURCES_SHOWN} resources "
+            f"({total_resources - MAX_RESOURCES_SHOWN} not expanded)."
+        )
+    if ctx.output_list_capped:
+        total = output_change_count(plan)
+        if total > MAX_RESOURCES_SHOWN:
+            lines.append(
+                f"Outputs: showed {MAX_RESOURCES_SHOWN} of {total} "
+                f"({total - MAX_RESOURCES_SHOWN} hidden by cap)."
+            )
+    if ctx.redaction_count:
+        lines.append(f"Redaction: {ctx.redaction_count} value(s) hidden as [REDACTED].")
+    if ctx.markdown_truncated:
+        lines.append("Markdown output was truncated for PR size limits.")
+    if not lines:
+        return
+    print()
+    print(color("SUMMARY FOOTER", "36"))
+    for line in lines:
+        print(f"  {line}")
+
+
+def render_markdown_footers(ctx: RenderContext, groups: dict[str, list], plan: dict[str, Any]) -> None:
+    lines: list[str] = []
+    total_resources = sum(map(len, groups.values()))
+    if ctx.resources_list_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Resource list: showed **{MAX_RESOURCES_SHOWN}** of **{total_resources}**."
+        )
+    if ctx.attribute_diffs_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(f"Attribute diffs capped at **{MAX_RESOURCES_SHOWN}** resources.")
+    if ctx.redaction_count:
+        lines.append(f"**{ctx.redaction_count}** value(s) redacted.")
+    if ctx.output_list_capped:
+        total = output_change_count(plan)
+        if total > MAX_RESOURCES_SHOWN:
+            lines.append(
+                f"Outputs capped at **{MAX_RESOURCES_SHOWN}** of **{total}** changes."
+            )
+    if ctx.markdown_truncated:
+        lines.append("Output truncated for GitHub comment size.")
+    if not lines:
+        return
+    print()
+    print("---")
+    print()
+    for line in lines:
+        print(f"*{line}*")
 
 
 def plan_has_changes(plan: dict[str, Any]) -> bool:
@@ -447,131 +710,98 @@ def plan_has_changes(plan: dict[str, Any]) -> bool:
     return False
 
 
-def summary_panel_width(plan: dict[str, Any], groups: dict[str, list]) -> int:
-    total = sum(map(len, groups.values()))
-    output_changes = output_change_count(plan)
-    row_widths = []
-    for action, (_icon, _shade, _label) in STYLES.items():
-        if action == "other" and not groups[action]:
-            continue
-        percentage = (len(groups[action]) / total * 100) if total else 0
-        count_width = max(4, len(str(len(groups[action]))))
-        row_widths.append(
-            2 + 2 + 16 + 1 + count_width + 1 + len(f"{percentage:>5.1f}%")
-        )
-    if output_changes:
-        row_widths.append(2 + 2 + 16 + 1 + max(4, len(str(output_changes))))
-    content_width = max([BAR_WIDTH, len("TFBRIEF"), *row_widths])
-    return min(PANEL_WIDTH, content_width + 2)
-
-
-def resource_table_width(groups: dict[str, list]) -> int:
-    action_width = max(len("ACTION"), *(len(style[2]) for style in STYLES.values()))
-    addresses = [
-        address
-        for _action, address, _resource_type, _change in iter_changed_resources(groups)
-    ][:MAX_RESOURCES_SHOWN]
-    longest = max((len(address) for address in addresses), default=0)
-    resource_width = max(len("RESOURCE ADDRESS"), longest)
-    resource_width = min(resource_width, PANEL_WIDTH + 2 - action_width - 7)
-    return action_width + resource_width + 7
+TABLE_OUTER_WIDTH = 90
 
 
 def render_summary(
-    plan: dict[str, Any], groups: dict[str, list], panel_width: int
+    plan: dict[str, Any], groups: dict[str, list], panel_width: int,
+    ctx: RenderContext | None = None,
 ) -> int:
-    print(panel_border("\u256d", "\u256e", panel_width))
-    panel_line_centered("TFBRIEF", panel_width)
-    print(panel_border("\u251c", "\u2524", panel_width))
+    del panel_width
     total = sum(map(len, groups.values()))
-    if total:
-        palette = {
-            "replace": "45",
-            "delete": "41",
-            "update": "43",
-            "create": "42",
-            "forget": "44",
-            "other": "47",
-        }
-        active = [action for action in STYLES if groups[action]]
-        exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
-        segments = {action: int(exact[action]) for action in active}
-        remaining = BAR_WIDTH - sum(segments.values())
-        for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[:remaining]:
-            segments[action] += 1
-        strip = []
-        for action in active:
-            strip.append(color(" " * segments[action], palette[action]))
-        panel_line("".join(strip), BAR_WIDTH, panel_width)
-    print(panel_border("\u251c", "\u2524", panel_width))
+    print_plan_header(plan)
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
+    shown = 0
     for action, (icon, shade, label) in STYLES.items():
-        if action != "other" or groups[action]:
-            percentage = (len(groups[action]) / total * 100) if total else 0
-            value = f"{icon}  {color(label.ljust(16), shade)} {len(groups[action]):>4} {percentage:>5.1f}%"
-            visible_width = (
-                2 + 2 + 16 + 1 + max(4, len(str(len(groups[action]))))
-                + 1 + len(f"{percentage:>5.1f}%")
-            )
-            panel_line(value, visible_width, panel_width)
+        resources = groups[action]
+        if action == "other" and not resources:
+            continue
+        count = len(resources)
+        visible_resources = resources[: max(0, MAX_RESOURCES_SHOWN - shown)]
+        if not visible_resources:
+            rows.append([f"{icon} {label}", str(count), ""])
+            shades.append([shade, None, None])
+        for index, (address, _resource_type, _change) in enumerate(visible_resources):
+            if index == 0:
+                rows.append([f"{icon} {label}", str(count), address])
+            else:
+                rows.append(["", "", address])
+            shades.append([shade if index == 0 else None, None, None])
+            shown += 1
+    if total > shown and ctx is not None:
+        ctx.resources_list_capped = True
     output_changes = output_change_count(plan)
     if output_changes:
-        output_label = color("OUTPUT CHANGES".ljust(16), "36")
-        visible_width = 2 + 2 + 16 + 1 + max(4, len(str(output_changes)))
-        panel_line(f"\U0001f4e4  {output_label} {output_changes:>4}", visible_width, panel_width)
-    print(panel_border("\u2570", "\u256f", panel_width))
+        outputs = list(iter_changed_outputs(plan))
+        for index, (name, _change) in enumerate(outputs[:MAX_RESOURCES_SHOWN]):
+            if index == 0:
+                rows.append(["📤 OUTPUT CHANGES", str(output_changes), name])
+            else:
+                rows.append(["", "", name])
+            shades.append(["36" if index == 0 else None, None, None])
+    render_table(
+        ["ACTION", "COUNT", "RESOURCE / OUTPUT"],
+        rows,
+        [17, 5, 58],
+        shades,
+    )
     return total
 
 
-def render_resource_table(groups: dict[str, list], table_width: int) -> None:
-    action_width = max(len("ACTION"), *(len(style[2]) for style in STYLES.values()))
-    resource_width = table_width - action_width - 7
-    table_border = "+" + "-" * (action_width + 2) + "+" + "-" * (resource_width + 2) + "+"
-    print(color("RESOURCE ACTIONS", "36"))
-    print(table_border)
-    print(f"| {'ACTION'.ljust(action_width)} | {'RESOURCE ADDRESS'.ljust(resource_width)} |")
-    print(table_border)
+def render_resource_table(
+    groups: dict[str, list],
+    table_width: int,
+    ctx: RenderContext | None = None,
+) -> None:
+    action_width, module_width = 17, 20
+    resource_width = table_width - action_width - module_width - 10
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
     shown = 0
     total = sum(map(len, groups.values()))
     for action, address, _resource_type, _change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
-        _, shade, label = STYLES[action]
-        action_cell = color(label.ljust(action_width), shade)
-        print(f"| {action_cell} | {compact(address, resource_width).ljust(resource_width)} |")
-        print(table_border)
+        icon, shade, label = STYLES[action]
+        rows.append(
+            [f"{icon} {label}", module_path(address), address]
+        )
+        shades.append([shade, None, None])
         shown += 1
+    print(color("RESOURCE ACTIONS", "36"))
+    render_table(
+        ["ACTION", "MODULE", "RESOURCE ADDRESS"],
+        rows,
+        [action_width, module_width, resource_width],
+        shades,
+    )
     if total > shown:
+        if ctx is not None:
+            ctx.resources_list_capped = True
         print(
             f"Resource list cap: showing {shown} of {total}; "
             f"{total - shown} more resource(s) not shown."
         )
 
 
-def _diff_table_border(attribute_width: int, old_width: int, new_width: int) -> str:
-    return (
-        "+" + "-" * (attribute_width + 2)
-        + "+" + "-" * (old_width + 2)
-        + "+" + "-" * (new_width + 2) + "+"
-    )
-
-
 def render_field_table(fields: list[tuple[str, str, str]]) -> None:
-    attribute_width, old_width, new_width = 22, 25, 25
-    table_border = _diff_table_border(attribute_width, old_width, new_width)
-    print(table_border)
-    print(
-        f"| {color('ATTRIBUTE'.ljust(attribute_width), '36')} "
-        f"| {color('BEFORE'.ljust(old_width), '36')} "
-        f"| {color('AFTER'.ljust(new_width), '36')} |"
-    )
-    print(table_border)
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
     for path, old, new in fields[:MAX_FIELDS_SHOWN]:
-        print(
-            f"| {shorten(path, attribute_width).ljust(attribute_width)} "
-            f"| {color(shorten(old, old_width, new).ljust(old_width), '31')} "
-            f"| {color(shorten(new, new_width, old).ljust(new_width), '32')} |"
-        )
-        print(table_border)
+        rows.append([shorten(path, 24), shorten(old, 28, new), shorten(new, 28, old)])
+        shades.append([None, "31", "32"])
+    render_table(["ATTRIBUTE", "BEFORE", "AFTER"], rows, [24, 28, 28], shades)
     if len(fields) > MAX_FIELDS_SHOWN:
         print(f"   {len(fields) - MAX_FIELDS_SHOWN} more attribute(s) not shown.")
 
@@ -582,7 +812,7 @@ def render_attribute_diffs(
     start_index: int = 0,
     limit: int = MAX_RESOURCES_SHOWN,
 ) -> int:
-    resources = list(iter_changed_resources(groups))
+    resources = list(iter_attribute_diff_resources(groups))
     if not resources:
         return 0
     print()
@@ -602,7 +832,7 @@ def render_attribute_diffs(
     return shown
 
 
-def render_output_diffs(plan: dict[str, Any]) -> None:
+def render_output_diffs(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     outputs = list(iter_changed_outputs(plan))
     if not outputs:
         return
@@ -630,38 +860,59 @@ def render_output_diffs(plan: dict[str, Any]) -> None:
         print()
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.output_list_capped = True
         print(
             f"Output list cap: showing {shown} of {total}; "
             f"{total - shown} more output(s) not shown."
         )
 
 
-def render(plan: dict[str, Any]) -> None:
-    groups = group_resources(plan)
-    summary_width = summary_panel_width(plan, groups)
-    table_width = resource_table_width(groups)
-    aligned_width = min(PANEL_WIDTH + 2, max(summary_width + 2, table_width))
-    total = render_summary(plan, groups, aligned_width - 2)
-    if groups["forget"]:
-        print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
-    output_changes = output_change_count(plan)
-    if not total:
-        if output_changes:
-            print("No resource changes. Output values changed.")
-            render_output_diffs(plan)
-        else:
-            print("No resource changes. The infrastructure is already up to date.")
-        return
-    print()
-    render_resource_table(groups, aligned_width)
-    render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
-    if sum(map(len, groups.values())) > MAX_RESOURCES_SHOWN:
-        hidden = sum(map(len, groups.values())) - MAX_RESOURCES_SHOWN
-        print(
-            f"Attribute diffs cap: showing field diffs for {MAX_RESOURCES_SHOWN} of "
-            f"{sum(map(len, groups.values()))} resources; {hidden} more resource(s) not shown."
-        )
-    render_output_diffs(plan)
+def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
+    global _active_render
+    previous = _active_render
+    _active_render = ctx
+    try:
+        if not plan_has_changes(plan):
+            print(color(NO_CHANGE_MESSAGE, "32"))
+            return
+        groups = filter_groups(group_resources(plan), ctx)
+        aligned_width = TABLE_OUTER_WIDTH
+        render_check_results(plan)
+        total = render_summary(plan, groups, aligned_width - 2, ctx)
+        if groups["forget"]:
+            print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
+        output_changes = output_change_count(plan)
+        if not total:
+            if output_changes:
+                print("No resource changes. Output values changed.")
+                render_output_diffs(plan, ctx)
+            elif ctx is not None and (
+                ctx.include_actions is not None or ctx.address_pattern is not None
+            ):
+                print("No visible changes match the selected filters.")
+            else:
+                print(NO_CHANGE_MESSAGE)
+            if ctx is not None:
+                render_render_footers(ctx, groups, plan)
+            return
+        render_destructive_banner(groups)
+        print()
+        render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
+        diff_total = attribute_diff_resource_count(groups)
+        if diff_total > MAX_RESOURCES_SHOWN:
+            if ctx is not None:
+                ctx.attribute_diffs_capped = True
+            hidden = diff_total - MAX_RESOURCES_SHOWN
+            print(
+                f"Attribute diffs cap: showing field diffs for {MAX_RESOURCES_SHOWN} of "
+                f"{diff_total} resources; {hidden} more resource(s) not shown."
+            )
+        render_output_diffs(plan, ctx)
+        if ctx is not None:
+            render_render_footers(ctx, groups, plan)
+    finally:
+        _active_render = previous
 
 
 def md_cell(value: str) -> str:
@@ -684,21 +935,6 @@ def md_action_label(action: str) -> str:
     return f"{icon} **{label}**"
 
 
-def markdown_distribution_bar(groups: dict[str, list], total: int) -> str:
-    """Emoji strip matching the terminal summary bar (GitHub-safe, no ANSI)."""
-    if not total:
-        return ""
-    active = [action for action in STYLES if groups[action]]
-    exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
-    segments = {action: int(exact[action]) for action in active}
-    remaining = BAR_WIDTH - sum(segments.values())
-    for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[
-        :remaining
-    ]:
-        segments[action] += 1
-    return "".join(STYLES[action][0] * segments[action] for action in active)
-
-
 def render_markdown_field_table(fields: list[tuple[str, str, str]]) -> None:
     print("| Attribute | 🔴 Before | 🟢 After |")
     print("| --- | --- | --- |")
@@ -712,7 +948,9 @@ def render_markdown_field_table(fields: list[tuple[str, str, str]]) -> None:
         print(f"*{len(fields) - MAX_FIELDS_SHOWN} more attribute(s) not shown.*")
 
 
-def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
+def render_markdown_output_diffs(
+    plan: dict[str, Any], ctx: RenderContext | None = None
+) -> None:
     outputs = list(iter_changed_outputs(plan))
     if not outputs:
         return
@@ -740,6 +978,8 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
         print()
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.output_list_capped = True
         print(
             f"*Output list cap: showing {shown} of {total}; "
             f"{total - shown} more output(s) not shown.*"
@@ -747,29 +987,26 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
         print()
 
 
-def _render_markdown(plan: dict[str, Any]) -> None:
+def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     """Render the complete Markdown summary before applying the output-size cap."""
-    groups = group_resources(plan)
+    if not plan_has_changes(plan):
+        print(NO_CHANGE_MESSAGE)
+        return
+    groups = filter_groups(group_resources(plan), ctx)
     total = sum(map(len, groups.values()))
     output_changes = output_change_count(plan)
-
-    print("## TfBrief plan summary")
+    print(markdown_plan_title(plan))
     print()
     if total:
-        bar = markdown_distribution_bar(groups, total)
-        if bar:
-            print(bar)
-            print()
         print(f"**Resource changes:** {total}")
         print()
-        print("| Action | Count | Share |")
-        print("| --- | ---: | ---: |")
+        print("| Action | Count |")
+        print("| --- | ---: |")
         for action, (_, _, _label) in STYLES.items():
             if action == "other" and not groups[action]:
                 continue
             count = len(groups[action])
-            share = (count / total * 100) if total else 0
-            print(f"| {md_action_label(action)} | {count} | {share:.1f}% |")
+            print(f"| {md_action_label(action)} | {count} |")
         print()
     if output_changes:
         print(f"📤 **Output changes:** {output_changes}")
@@ -780,6 +1017,7 @@ def _render_markdown(plan: dict[str, Any]) -> None:
             "the resource stays in the cloud."
         )
         print()
+    render_markdown_checks(plan)
     if not total:
         if output_changes:
             print(
@@ -787,22 +1025,43 @@ def _render_markdown(plan: dict[str, Any]) -> None:
                 "review outputs in the Terraform plan before apply."
             )
             print()
-            render_markdown_output_diffs(plan)
+            render_markdown_output_diffs(plan, ctx)
+        elif ctx is not None and (
+            ctx.include_actions is not None or ctx.address_pattern is not None
+        ):
+            print("No visible changes match the selected filters.")
         else:
-            print("No resource changes. The infrastructure is already up to date.")
+            print(NO_CHANGE_MESSAGE)
+        if ctx is not None:
+            render_markdown_footers(ctx, groups, plan)
         return
+
+    destructive = destructive_change_count(groups)
+    if destructive:
+        print(
+            f"\u26a0 **{destructive} destructive change(s)** "
+            "(replace/delete) \u2014 review before apply."
+        )
+        print()
 
     print("### Resource actions")
     print()
     print("| Action | Resource address |")
     print("| --- | --- |")
     shown = 0
+    current_module: str | None = None
     for action, address, _resource_type, _change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
+        module = module_path(address)
+        if module != current_module:
+            print(f"| | **Module `{md_cell(module)}`** |")
+            current_module = module
         print(f"| {md_action_label(action)} | {md_html_text(address)} |")
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.resources_list_capped = True
         print()
         print(
             f"*Resource list cap: showing {shown} of {total}; "
@@ -810,54 +1069,74 @@ def _render_markdown(plan: dict[str, Any]) -> None:
         )
     print()
 
-    print("### Attribute changes")
-    print()
-    shown = 0
-    for action, address, resource_type, change in iter_changed_resources(groups):
-        if shown >= MAX_RESOURCES_SHOWN:
-            break
-        icon, _, label = STYLES[action]
-        fields = list(changed_fields(change, resource_type))
-        print(
-            f"#### {icon} {label} — {md_code(resource_type)} — {md_code(address)}"
-        )
+    diff_total = attribute_diff_resource_count(groups)
+    if diff_total:
+        print("### Attribute changes")
         print()
-        if not fields:
-            print("_No known field-level differences._")
+        shown = 0
+        current_module = None
+        for action, address, resource_type, change in iter_attribute_diff_resources(groups):
+            if shown >= MAX_RESOURCES_SHOWN:
+                break
+            module = module_path(address)
+            if module != current_module:
+                print(f"##### Module `{md_cell(module)}`")
+                print()
+                current_module = module
+            icon, _, label = STYLES[action]
+            fields = list(changed_fields(change, resource_type))
+            print(
+                f"#### {icon} {label} — {md_code(resource_type)} — {md_code(address)}"
+            )
             print()
-        else:
-            render_markdown_field_table(fields)
+            if not fields:
+                print("_No known field-level differences._")
+                print()
+            else:
+                render_markdown_field_table(fields)
+                print()
+            shown += 1
+        if diff_total > shown:
+            if ctx is not None:
+                ctx.attribute_diffs_capped = True
+            print(
+                f"*Attribute diffs cap: showing field diffs for {shown} of {diff_total} "
+                f"resources; {diff_total - shown} more resource(s) not shown.*"
+            )
             print()
-        shown += 1
-    if total > shown:
-        print(
-            f"*Attribute diffs cap: showing field diffs for {shown} of {total} "
-            f"resources; {total - shown} more resource(s) not shown.*"
-        )
-        print()
 
-    render_markdown_output_diffs(plan)
+    render_markdown_output_diffs(plan, ctx)
+    if ctx is not None:
+        render_markdown_footers(ctx, groups, plan)
 
 
-def render_markdown(plan: dict[str, Any]) -> None:
+def render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     """Render a size-bounded Markdown summary for PR comments and job summaries."""
-    buffer = io.StringIO()
-    with redirect_stdout(buffer):
-        _render_markdown(plan)
-    rendered = buffer.getvalue()
-    encoded = rendered.encode("utf-8")
-    note = MARKDOWN_TRUNCATION_NOTE
-    note_bytes = note.encode("utf-8")
-    if len(encoded) <= MAX_MARKDOWN_BYTES:
-        print(rendered, end="")
-        return
+    global _active_render
+    previous = _active_render
+    _active_render = ctx
+    try:
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _render_markdown(plan, ctx)
+        rendered = buffer.getvalue()
+        encoded = rendered.encode("utf-8")
+        note = MARKDOWN_TRUNCATION_NOTE
+        note_bytes = note.encode("utf-8")
+        if len(encoded) <= MAX_MARKDOWN_BYTES:
+            print(rendered, end="")
+            return
 
-    budget = MAX_MARKDOWN_BYTES - len(note_bytes)
-    prefix = encoded[:budget].decode("utf-8", errors="ignore")
-    last_newline = prefix.rfind("\n")
-    if last_newline >= 0:
-        prefix = prefix[:last_newline]
-    print(prefix + note, end="")
+        if ctx is not None:
+            ctx.markdown_truncated = True
+        budget = MAX_MARKDOWN_BYTES - len(note_bytes)
+        prefix = encoded[:budget].decode("utf-8", errors="ignore")
+        last_newline = prefix.rfind("\n")
+        if last_newline >= 0:
+            prefix = prefix[:last_newline]
+        print(prefix + note, end="")
+    finally:
+        _active_render = previous
 
 
 def parse_args(argv: list[str]) -> Options | None:
@@ -871,6 +1150,8 @@ def parse_args(argv: list[str]) -> Options | None:
     has_changes = False
     no_color = False
     plan_path: str | None = None
+    include_actions: frozenset[str] | None = None
+    address_match: re.Pattern[str] | None = None
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -880,6 +1161,36 @@ def parse_args(argv: list[str]) -> Options | None:
             continue
         if token == "--no-color":
             no_color = True
+            index += 1
+            continue
+        if token in ("--include-actions", "--actions"):
+            index += 1
+            if index >= len(argv):
+                return None
+            include_actions = parse_action_filter(argv[index])
+            if include_actions is None:
+                return None
+            index += 1
+            continue
+        if token.startswith("--include-actions=") or token.startswith("--actions="):
+            include_actions = parse_action_filter(token.split("=", 1)[1])
+            if include_actions is None:
+                return None
+            index += 1
+            continue
+        if token == "--match":
+            index += 1
+            if index >= len(argv):
+                return None
+            address_match = parse_address_match(argv[index])
+            if address_match is None:
+                return None
+            index += 1
+            continue
+        if token.startswith("--match="):
+            address_match = parse_address_match(token.split("=", 1)[1])
+            if address_match is None:
+                return None
             index += 1
             continue
         if token in ("--format", "-f"):
@@ -916,6 +1227,8 @@ def parse_args(argv: list[str]) -> Options | None:
         has_changes=has_changes,
         plan_path=plan_path,
         no_color=no_color,
+        include_actions=include_actions,
+        address_match=address_match,
     )
 
 
@@ -958,6 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
     if parsed.no_color:
         disable_color()
     output_format, has_changes = parsed.output_format, parsed.has_changes
+    ctx = RenderContext.from_options(parsed)
     try:
         plan = load_plan(parsed.plan_path)
     except json.JSONDecodeError as error:
@@ -978,9 +1292,9 @@ def main(argv: list[str] | None = None) -> int:
             print(str(plan_has_changes(plan)).lower())
             return 0
         if output_format == "markdown":
-            render_markdown(plan)
+            render_markdown(plan, ctx)
         else:
-            render(plan)
+            render(plan, ctx)
         return 0
     except (TypeError, KeyError, AttributeError, ValueError, IndexError) as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
