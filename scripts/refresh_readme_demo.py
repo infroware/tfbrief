@@ -17,8 +17,6 @@ README = ROOT / "README.md"
 PYPROJECT = ROOT / "pyproject.toml"
 FIXTURE = ROOT / "fixtures" / "ci-demo-plan.json"
 DEMO_SVG = ROOT / "docs" / "demo.svg"
-DEMO_PNG = ROOT / "docs" / "demo.png"
-GITHUB_REPO = "infroware/tfbrief"
 START = "<!-- tfbrief-demo:start -->"
 END = "<!-- tfbrief-demo:end -->"
 CSI = re.compile(r"\x1b\[([0-9;]*)m")
@@ -212,66 +210,28 @@ def package_version() -> str:
     return match.group(1)
 
 
-def demo_image_url(version: str, ext: str) -> str:
-    """Absolute URL; PyPI allows PNG from GitHub raw, not inline SVG HTML."""
-    return (
-        f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/tags/v{version}/docs/demo.{ext}"
-    )
-
-
-def write_png_from_svg() -> None:
-    """PNG via PyMuPDF first so CI and dev machines produce the same bytes."""
-
-    def png_via_pymupdf() -> bool:
-        for importer in ("pymupdf", "fitz"):
-            try:
-                fitz = __import__(importer)
-                doc = fitz.open(stream=DEMO_SVG.read_bytes(), filetype="svg")
-                pix = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
-                DEMO_PNG.write_bytes(pix.tobytes("png"))
-                return True
-            except (ImportError, OSError):
-                continue
-        return False
-
-    if png_via_pymupdf():
-        return
-
-    attempts = [
-        ["rsvg-convert", "-o", str(DEMO_PNG), str(DEMO_SVG)],
-        ["magick", "convert", str(DEMO_SVG), str(DEMO_PNG)],
-    ]
-    for cmd in attempts:
-        try:
-            subprocess.run(cmd, check=True, capture_output=True)
-            return
-        except (FileNotFoundError, subprocess.CalledProcessError):
-            continue
-    try:
-        import cairosvg  # type: ignore[import-untyped]
-
-        DEMO_PNG.write_bytes(cairosvg.svg2png(bytestring=DEMO_SVG.read_bytes()))
-    except (ImportError, OSError) as error:
-        raise SystemExit(
-            "pip install pymupdf (preferred), or install rsvg-convert / ImageMagick / cairosvg"
-        ) from error
-
-
-def build_block(version: str, demo: str) -> str:
-    fixture = f"https://github.com/{GITHUB_REPO}/blob/v{version}/fixtures/ci-demo-plan.json"
+def build_block(demo: str) -> str:
+    fixture = "fixtures/ci-demo-plan.json"
     transcript = CSI_STRIP.sub("", normalize_newlines(demo)).rstrip()
     return f"""{START}
 ### Example: CI terminal output
 
-This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`]({fixture}):
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`]({fixture}). The colorized view below is generated from the command's ANSI output (not a screenshot).
 
 ```bash
 python -m tfbrief < fixtures/ci-demo-plan.json
 ```
 
+![Colorized TfBrief CI output](docs/demo.svg)
+
+<details>
+<summary>View or copy the plain-text transcript</summary>
+
 ```text
 {transcript}
 ```
+
+</details>
 {END}"""
 
 
@@ -289,7 +249,10 @@ def _apply_readme_version(readme: str, version: str) -> str:
 
 def main() -> int:
     demo = normalize_newlines(render_demo())
-    block = build_block(package_version(), demo)
+    svg, _width, _height = ansi_to_svg(demo)
+    DEMO_SVG.parent.mkdir(parents=True, exist_ok=True)
+    DEMO_SVG.write_text(svg, encoding="utf-8", newline="\n")
+    block = build_block(demo)
     readme = README.read_text(encoding="utf-8")
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.DOTALL)
     if not pattern.search(readme):
