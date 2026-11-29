@@ -63,14 +63,22 @@ jobs:
             ].join("\n");
             const issue_number = context.issue.number;
             const { owner, repo } = context.repo;
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number,
-            });
-            const existing = comments.find(
-              (c) => c.body && c.body.includes(marker)
-            );
+            let existing;
+            for (let page = 1; ; page++) {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+                page,
+              });
+              existing = comments.find(
+                (c) => c.body && c.body.includes(marker)
+              );
+              if (existing || comments.length < 100) {
+                break;
+              }
+            }
             try {
               if (existing) {
                 await github.rest.issues.updateComment({
