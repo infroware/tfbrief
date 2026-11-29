@@ -16,17 +16,16 @@ Requires Python 3.10+.
 python -m unittest discover -s tests -v
 ```
 
-## README demo image
+## README demo output
 
-After changing terminal output formatting, refresh the SVG/PNG used in the README (PNG is what PyPI shows; SVG is kept for GitHub fidelity):
+After changing terminal output formatting, refresh the embedded transcript in `README.md`:
 
 ```bash
-# Windows: pip install pymupdf  OR use WSL with librsvg2-bin
 python scripts/refresh_readme_demo.py
-git add README.md docs/demo.svg docs/demo.png
+git add README.md
 ```
 
-CI checks that these files match the generator (no auto-push to protected `main`).
+CI checks that the demo block matches the generator (no auto-push to protected `main`).
 
 ## Releases
 

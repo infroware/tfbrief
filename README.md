@@ -16,7 +16,7 @@
 <!-- tfbrief-demo:start -->
 ### Example: CI terminal output
 
-This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`](fixtures/ci-demo-plan.json). The colorized view below is generated from the command's ANSI output (not a screenshot).
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`](fixtures/ci-demo-plan.json). CI refreshes this preview and transcript from the formatter's actual ANSI output on pushes to `main` or `master`; the CLI output is unchanged.
 
 ```bash
 python -m tfbrief < fixtures/ci-demo-plan.json

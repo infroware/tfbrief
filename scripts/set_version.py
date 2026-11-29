@@ -19,9 +19,6 @@ _PYPI_BADGE = re.compile(
 _PYTHON_BADGE = re.compile(
     r"\[!\[Python\]\(https://img\.shields\.io/pypi/pyversions/tfbrief\.svg[^)]*\)\]\(https://pypi\.org/project/tfbrief/\)"
 )
-_DEMO_PNG = re.compile(
-    r"!\[[^\]]*\]\(https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.png\)"
-)
 _DEMO_FIXTURE = re.compile(
     r"\[.minimal-plan\.json.\]\(https://github\.com/infroware/tfbrief/blob/v[^/]+/fixtures/minimal-plan\.json\)"
 )
@@ -38,12 +35,6 @@ def read_pyproject_version() -> str:
     if not match:
         raise ValueError("Could not read version from pyproject.toml")
     return match.group(1)
-
-
-def _demo_png_markdown(version: str) -> str:
-    alt = "TfBrief terminal output: summary, resource actions, and attribute diffs"
-    url = f"https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v{version}/docs/demo.png"
-    return f"![{alt}]({url})"
 
 
 def pypi_badge_markdown(version: str) -> str:
@@ -74,15 +65,9 @@ def apply_readme_version(readme: str, version: str) -> str:
         readme, _ = re.subn(legacy, pypi_badge_markdown(version), readme, count=1)
 
     readme, _ = re.subn(_PYTHON_BADGE, python_badge_markdown(version), readme, count=1)
-    readme, _ = re.subn(_DEMO_PNG, _demo_png_markdown(version), readme)
     readme, _ = re.subn(
         _DEMO_FIXTURE,
         f"[`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v{version}/fixtures/minimal-plan.json)",
-        readme,
-    )
-    readme, _ = re.subn(
-        r'<img src="https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.(svg|png)"[^>]*/>',
-        _demo_png_markdown(version),
         readme,
     )
     readme, _ = re.subn(_ACTION_REF, lambda m: f"{m.group(1)}v{version}", readme)

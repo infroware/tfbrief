@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed TfBrief demo output in README.md between CI-managed markers."""
+"""Refresh the README transcript and color preview from TfBrief's real ANSI output."""
 
 from __future__ import annotations
 
@@ -216,7 +216,7 @@ def build_block(demo: str) -> str:
     return f"""{START}
 ### Example: CI terminal output
 
-This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`]({fixture}). The colorized view below is generated from the command's ANSI output (not a screenshot).
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`]({fixture}). CI refreshes this preview and transcript from the formatter's actual ANSI output on pushes to `main` or `master`; the CLI output is unchanged.
 
 ```bash
 python -m tfbrief < fixtures/ci-demo-plan.json
