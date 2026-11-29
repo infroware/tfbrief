@@ -23,7 +23,7 @@ Sample plan: [`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v0.
 
 ## Why TfBrief?
 
-Hashicorp’s JSON plan is complete but awkward in **pull request checks** and **pipeline logs**. TfBrief is a small Python CLI focused on **infrastructure-as-code** workflows: operators see what will **create, update, or delete** before apply, without a JSON viewer or custom jq scripts.
+HashiCorp’s JSON plan is complete but awkward in **pull request checks** and **pipeline logs**. TfBrief is a small Python CLI focused on **infrastructure-as-code** workflows: operators see what will **create, update, or delete** before apply, without a JSON viewer or custom jq scripts.
 
 Typical fit: **Terraform** modules in **GitHub Actions**, **GitLab CI**, or any job that already runs `terraform plan -out=tfplan`.
 
@@ -51,9 +51,12 @@ After `terraform plan -out=tfplan`, pipe the JSON plan into TfBrief:
 
 ```bash
 terraform show -json tfplan | tfbrief
+tfbrief plan.json
 ```
 
-That prints the summary panel, resource table, and attribute diffs (see example above).
+That prints the summary panel, resource table, and attribute diffs for creates, updates, replacements, deletes, and outputs (see example above).
+
+`tfbrief --help` and `tfbrief --version` are available. Set `NO_COLOR=1` or pass `--no-color` to disable ANSI colors.
 
 ### Markdown (pull request summaries)
 
@@ -131,7 +134,7 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
   run: terraform apply tfplan
 ```
 
-Pin the `@v0.1.9` ref to a release tag. Override `package: tfbrief==0.1.9` if you need a specific PyPI version.
+Pin the `@v0.1.9` ref to a release tag. The action defaults to `package: tfbrief==0.1.9`. Override `package` only if you need a different PyPI version or a git ref.
 
 **Shell one-liner:**
 
@@ -149,9 +152,11 @@ Post a Markdown plan summary on pull requests: use [docs/examples/pr-plan-summar
 TfBrief redacts values when:
 
 - Terraform marks them in `before_sensitive` / `after_sensitive`, or
-- The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `db_master_password`, nested segments, and similar).
+- The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `db_master_password`, `kubeconfig`, `user_data`, `shared_key`, nested segments, and similar), or
+- The resource type is a known secret kind (`azurerm_key_vault_secret`, `kubernetes_secret`, `aws_secretsmanager_secret_version`, `tls_private_key`, `random_password`, and similar) and the field is a payload attribute such as `value` or `data`, or
+- The value itself looks like a secret (`Password=`, a PEM private key, or an AWS access-key id).
 
-Set **`TFBRIEF_REDACT_PATTERNS`** to a comma-separated list of extra regexes (attribute path or segment) for custom names, e.g. `internal_id,^.+\.vault\.`.
+Set **`TFBRIEF_REDACT_PATTERNS`** to a comma-separated list of extra regexes (attribute path or segment) for custom names, e.g. `internal_id,^.+\.vault\.`. Invalid entries are ignored and a warning is printed to stderr.
 
 Redaction is **best-effort** (naming heuristics miss custom fields). Treat all CI and PR output as sensitive; use Terraform `sensitive = true` on values that must not appear in logs.
 
