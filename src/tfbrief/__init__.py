@@ -6,6 +6,7 @@ from tfbrief.review import (
     MAX_RESOURCES_SHOWN,
     plan_has_changes,
     render,
+    render_markdown,
 )
 
 __version__ = "0.1.4"
@@ -17,4 +18,5 @@ __all__ = [
     "__version__",
     "plan_has_changes",
     "render",
+    "render_markdown",
 ]
