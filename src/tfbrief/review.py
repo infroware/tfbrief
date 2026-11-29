@@ -10,8 +10,12 @@ import os
 import re
 import sys
 from contextlib import redirect_stdout
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Iterable, NamedTuple
+
+ACTION_ORDER = ("replace", "delete", "update", "create", "forget", "other")
+DESTRUCTIVE_ACTIONS = frozenset({"replace", "delete"})
 
 STYLES = {
     "replace": ("\U0001f7e3", "35", "REPLACE"),
@@ -420,9 +424,116 @@ def group_resources(plan: dict[str, Any]) -> dict[str, list[tuple[str, str, dict
 def iter_changed_resources(
     groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
 ) -> Iterable[tuple[str, str, str, dict[str, Any]]]:
-    for action, resources in groups.items():
-        for address, resource_type, change in resources:
+    for action in ACTION_ORDER:
+        for address, resource_type, change in groups.get(action, []):
             yield action, address, resource_type, change
+
+
+def destructive_change_count(groups: dict[str, list]) -> int:
+    return sum(len(groups.get(action, [])) for action in DESTRUCTIVE_ACTIONS)
+
+
+def render_destructive_banner(groups: dict[str, list]) -> None:
+    count = destructive_change_count(groups)
+    if not count:
+        return
+    message = f"\u26a0  {count} destructive change(s) (replace/delete) â€” review before apply"
+    print(color(message, "31"))
+
+
+def render_plan_metadata(plan: dict[str, Any]) -> None:
+    version = plan.get("terraform_version")
+    if isinstance(version, str) and version.strip():
+        print(color(f"Terraform {version.strip()}", "36"))
+
+
+def render_check_results(plan: dict[str, Any]) -> None:
+    results = plan.get("check_results")
+    if not isinstance(results, list) or not results:
+        return
+    print()
+    print(color("CHECK RESULTS", "36"))
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        status = plain(item.get("status", "unknown"))
+        address = plain(item.get("address") or item.get("name", "check"))
+        shade = "32" if status.lower() == "pass" else "31"
+        print(color(f"  {status.upper():6}  {address}", shade))
+        message = item.get("failure_message") or item.get("error")
+        if message:
+            print(f"         {compact(plain(message), PANEL_WIDTH - 9)}")
+
+
+def render_markdown_checks(plan: dict[str, Any]) -> None:
+    results = plan.get("check_results")
+    if not isinstance(results, list) or not results:
+        return
+    print("### Check results")
+    print()
+    print("| Status | Check |")
+    print("| --- | --- |")
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        status = md_html_text(plain(item.get("status", "unknown")))
+        address = md_html_text(plain(item.get("address") or item.get("name", "check")))
+        print(f"| **{status}** | {address} |")
+    print()
+
+
+def render_render_footers(ctx: RenderContext, groups: dict[str, list], plan: dict[str, Any]) -> None:
+    lines: list[str] = []
+    total_resources = sum(map(len, groups.values()))
+    if ctx.resources_list_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Resource list: showed {MAX_RESOURCES_SHOWN} of {total_resources} "
+            f"({total_resources - MAX_RESOURCES_SHOWN} hidden by cap)."
+        )
+    if ctx.attribute_diffs_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Attribute diffs: capped at {MAX_RESOURCES_SHOWN} resources "
+            f"({total_resources - MAX_RESOURCES_SHOWN} not expanded)."
+        )
+    if ctx.output_list_capped:
+        total = output_change_count(plan)
+        if total > MAX_RESOURCES_SHOWN:
+            lines.append(
+                f"Outputs: showed {MAX_RESOURCES_SHOWN} of {total} "
+                f"({total - MAX_RESOURCES_SHOWN} hidden by cap)."
+            )
+    if ctx.redaction_count:
+        lines.append(f"Redaction: {ctx.redaction_count} value(s) hidden as [REDACTED].")
+    if ctx.markdown_truncated:
+        lines.append("Markdown output was truncated for PR size limits.")
+    if not lines:
+        return
+    print()
+    print(color("SUMMARY FOOTER", "36"))
+    for line in lines:
+        print(f"  {line}")
+
+
+def render_markdown_footers(ctx: RenderContext, groups: dict[str, list], plan: dict[str, Any]) -> None:
+    lines: list[str] = []
+    total_resources = sum(map(len, groups.values()))
+    if ctx.resources_list_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(
+            f"Resource list: showed **{MAX_RESOURCES_SHOWN}** of **{total_resources}**."
+        )
+    if ctx.attribute_diffs_capped and total_resources > MAX_RESOURCES_SHOWN:
+        lines.append(f"Attribute diffs capped at **{MAX_RESOURCES_SHOWN}** resources.")
+    if ctx.redaction_count:
+        lines.append(f"**{ctx.redaction_count}** value(s) redacted.")
+    if ctx.markdown_truncated:
+        lines.append("Output truncated for GitHub comment size.")
+    if not lines:
+        return
+    print()
+    print("---")
+    print()
+    for line in lines:
+        print(f"*{line}*")
 
 
 def plan_has_changes(plan: dict[str, Any]) -> bool:
