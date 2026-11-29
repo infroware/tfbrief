@@ -60,10 +60,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install package
-        run: pip install -e .
-      - name: Install SVG to PNG converter
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+      - name: Install package and PNG renderer
+        run: pip install -e . pymupdf
       - name: Regenerate README demo block (compare only)
         env:
           PYTHONIOENCODING: utf-8

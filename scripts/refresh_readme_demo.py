@@ -219,6 +219,23 @@ def demo_image_url(version: str, ext: str) -> str:
 
 
 def write_png_from_svg() -> None:
+    """PNG via PyMuPDF first so CI and dev machines produce the same bytes."""
+
+    def png_via_pymupdf() -> bool:
+        for importer in ("pymupdf", "fitz"):
+            try:
+                fitz = __import__(importer)
+                doc = fitz.open(stream=DEMO_SVG.read_bytes(), filetype="svg")
+                pix = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
+                DEMO_PNG.write_bytes(pix.tobytes("png"))
+                return True
+            except (ImportError, OSError):
+                continue
+        return False
+
+    if png_via_pymupdf():
+        return
+
     attempts = [
         ["rsvg-convert", "-o", str(DEMO_PNG), str(DEMO_SVG)],
         ["magick", "convert", str(DEMO_SVG), str(DEMO_PNG)],
@@ -229,24 +246,14 @@ def write_png_from_svg() -> None:
             return
         except (FileNotFoundError, subprocess.CalledProcessError):
             continue
-    for importer in ("pymupdf", "fitz", "cairosvg"):
-        try:
-            if importer == "cairosvg":
-                import cairosvg  # type: ignore[import-untyped]
+    try:
+        import cairosvg  # type: ignore[import-untyped]
 
-                DEMO_PNG.write_bytes(cairosvg.svg2png(bytestring=DEMO_SVG.read_bytes()))
-            else:
-                fitz = __import__(importer)
-                doc = fitz.open(stream=DEMO_SVG.read_bytes(), filetype="svg")
-                pix = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
-                DEMO_PNG.write_bytes(pix.tobytes("png"))
-            return
-        except (ImportError, OSError):
-            continue
-    raise SystemExit(
-        "Install librsvg2-bin (rsvg-convert), ImageMagick, or pip install pymupdf "
-        "(or cairosvg on Linux with Cairo) to generate docs/demo.png for PyPI."
-    )
+        DEMO_PNG.write_bytes(cairosvg.svg2png(bytestring=DEMO_SVG.read_bytes()))
+    except (ImportError, OSError) as error:
+        raise SystemExit(
+            "pip install pymupdf (preferred), or install rsvg-convert / ImageMagick / cairosvg"
+        ) from error
 
 
 def build_block(version: str) -> str:
