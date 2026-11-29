@@ -23,8 +23,7 @@ python -m tfbrief < fixtures/ci-demo-plan.json
 ```
 
 ```text
-Terraform 1.9.0
-PLAN SUMMARY & RESOURCES
+TfBrief 📋 Terraform 1.9.0
 +-------------------+-------+------------------------------------------------------------+
 | ACTION            | COUNT | RESOURCE / OUTPUT                                          |
 +-------------------+-------+------------------------------------------------------------+

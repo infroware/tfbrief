@@ -48,6 +48,14 @@ def render_markdown_str(plan):
     return buf.getvalue()
 
 
+def summary_table_block(out: str, plan: dict) -> str:
+    header = pr.plan_report_header(plan)
+    block = out.split(header, 1)[-1]
+    if "ATTRIBUTE DIFFS" in block:
+        block = block.split("ATTRIBUTE DIFFS", 1)[0]
+    return block
+
+
 class TestUnionSensitiveMask(unittest.TestCase):
     def test_before_side_redacted_when_only_after_mask_marks(self):
         plan = plan_with(
@@ -215,9 +223,7 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        block = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1]
-        if "ATTRIBUTE DIFFS" in block:
-            block = block.split("ATTRIBUTE DIFFS", 1)[0]
+        block = summary_table_block(out, plan)
         table_lines = [line for line in block.splitlines() if line.startswith("|")]
         self.assertEqual({pr.display_width(line) for line in table_lines}, {pr.TABLE_OUTER_WIDTH})
 
@@ -236,7 +242,7 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        table = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        table = summary_table_block(out, plan)
 
         self.assertLessEqual(max(map(len, table.splitlines())), pr.PANEL_WIDTH + 2)
         self.assertIn("...", table)
@@ -266,9 +272,7 @@ class TestOutputCaps(unittest.TestCase):
         self.assertIn("150", out)
         self.assertIn("cap", out.lower())
         self.assertIn(str(pr.MAX_RESOURCES_SHOWN), out)
-        table = out.split("PLAN SUMMARY & RESOURCES", 1)[1]
-        if "ATTRIBUTE DIFFS" in table:
-            table = table.split("ATTRIBUTE DIFFS", 1)[0]
+        table = summary_table_block(out, {"resource_changes": changes})
         listed = sum(1 for line in table.splitlines() if "aws_s3_bucket.b[" in line)
         self.assertEqual(listed, pr.MAX_RESOURCES_SHOWN)
 
@@ -309,7 +313,7 @@ class TestOutputCaps(unittest.TestCase):
             for i in range(120)
         ]
         out = render_str({"resource_changes": changes})
-        overview = out.split("PLAN SUMMARY & RESOURCES", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        overview = summary_table_block(out, {"resource_changes": changes})
         self.assertIn("120", overview)
 
 
@@ -368,7 +372,8 @@ class TestStdoutEncoding(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
         out = proc.stdout.decode("utf-8", "replace")
         plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        self.assertIn("PLAN SUMMARY", plain)
+        self.assertIn("TfBrief", plain)
+        self.assertIn("Terraform", plain)
         self.assertIn("ACTION", plain)
 
     def test_utf8_output_is_identical_across_console_encodings(self):
@@ -448,7 +453,8 @@ class TestMarkdownOutput(unittest.TestCase):
             address="aws_s3_bucket.example",
         )
         out = render_markdown_str(plan)
-        self.assertIn("## TfBrief plan summary", out)
+        self.assertIn("## 📋 TfBrief", out)
+        self.assertIn("Terraform", out)
         self.assertIn("🟢 **CREATE**", out)
         self.assertIn("### Resource actions", out)
         self.assertIn("aws_s3_bucket.example", out)
@@ -563,7 +569,7 @@ class TestMarkdownOutput(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = pr.main(["--format", "markdown"])
             self.assertEqual(rc, 0)
-            self.assertIn("## TfBrief plan summary", buf.getvalue())
+            self.assertIn("## 📋 TfBrief", buf.getvalue())
         finally:
             sys.stdin = stdin
 
@@ -1263,7 +1269,7 @@ class TestPlanMetadataAndChecks(unittest.TestCase):
             {"status": "fail", "address": "check.quota", "failure_message": "over limit"},
         ]
         out = render_str(plan)
-        self.assertIn("Terraform 1.17.2", out)
+        self.assertIn(pr.plan_report_header(plan), out)
         self.assertIn("CHECK RESULTS", out)
         self.assertIn("check.quota", out)
 

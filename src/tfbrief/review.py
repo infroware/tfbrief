@@ -78,6 +78,7 @@ MAX_FIELDS_SHOWN = 40
 MAX_MARKDOWN_BYTES = 50_000
 MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
 NO_CHANGE_MESSAGE = "🟢 🎉 No changes — Terraform is chilling. 🦥✨"
+TFBRIEF_HEADER_EMOJI = "📋"
 
 USAGE = (
     "Usage: tfbrief [options] [plan.json]\n"
@@ -561,10 +562,19 @@ def render_destructive_banner(groups: dict[str, list]) -> None:
     print(color("\u255a" + "\u2550" * inner_width + "\u255d", "31"))
 
 
-def render_plan_metadata(plan: dict[str, Any]) -> None:
+def plan_report_header(plan: dict[str, Any]) -> str:
     version = plan.get("terraform_version")
     if isinstance(version, str) and version.strip():
-        print(color(f"Terraform {version.strip()}", "36"))
+        return f"TfBrief {TFBRIEF_HEADER_EMOJI} Terraform {version.strip()}"
+    return f"TfBrief {TFBRIEF_HEADER_EMOJI}"
+
+
+def markdown_plan_title(plan: dict[str, Any]) -> str:
+    version = plan.get("terraform_version")
+    if isinstance(version, str) and version.strip():
+        ver = md_html_text(version.strip())
+        return f"## {TFBRIEF_HEADER_EMOJI} TfBrief · Terraform {ver}"
+    return f"## {TFBRIEF_HEADER_EMOJI} TfBrief"
 
 
 def render_check_results(plan: dict[str, Any]) -> None:
@@ -693,7 +703,7 @@ def render_summary(
 ) -> int:
     del panel_width
     total = sum(map(len, groups.values()))
-    print(color("PLAN SUMMARY & RESOURCES", "36"))
+    print(color(plan_report_header(plan), "36"))
     rows: list[list[str]] = []
     shades: list[list[str | None]] = []
     shown = 0
@@ -852,7 +862,6 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
             return
         groups = filter_groups(group_resources(plan), ctx)
         aligned_width = TABLE_OUTER_WIDTH
-        render_plan_metadata(plan)
         render_check_results(plan)
         total = render_summary(plan, groups, aligned_width - 2, ctx)
         if groups["forget"]:
@@ -970,12 +979,7 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
     groups = filter_groups(group_resources(plan), ctx)
     total = sum(map(len, groups.values()))
     output_changes = output_change_count(plan)
-    version = plan.get("terraform_version")
-    if isinstance(version, str) and version.strip():
-        print(f"*Terraform {md_html_text(version.strip())}*")
-        print()
-
-    print("## TfBrief plan summary")
+    print(markdown_plan_title(plan))
     print()
     if total:
         print(f"**Resource changes:** {total}")
