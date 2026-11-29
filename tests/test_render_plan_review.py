@@ -242,7 +242,8 @@ class TestOutputCaps(unittest.TestCase):
         self.assertIn("150", out)
         self.assertIn("cap", out)
         self.assertIn(str(pr.MAX_RESOURCES_SHOWN), out)
-        listed = sum(1 for line in out.splitlines() if "aws_s3_bucket.b[" in line)
+        table = out.split("RESOURCE ACTIONS", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        listed = sum(1 for line in table.splitlines() if "aws_s3_bucket.b[" in line)
         self.assertEqual(listed, pr.MAX_RESOURCES_SHOWN)
 
     def test_field_cap_notice(self):
@@ -538,3 +539,490 @@ class TestMain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSecretRedactionGaps(unittest.TestCase):
+    def test_secret_resource_value_redacted_without_mask(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"content_type": "text/plain", "value": "LEAK_OLD_SECRET"},
+                "after": {"content_type": "application/json", "value": "LEAK_NEW_SECRET"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="azurerm_key_vault_secret.db_connection",
+        )
+        plan["resource_changes"][0]["type"] = "azurerm_key_vault_secret"
+        out = render_str(plan)
+        self.assertNotIn("LEAK_OLD_SECRET", out)
+        self.assertNotIn("LEAK_NEW_SECRET", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+        self.assertIn("text/plain", out)
+        self.assertIn("application/json", out)
+
+    def test_common_secret_field_names(self):
+        fields = {
+            "kubeconfig": "LEAK_KUBE",
+            "shared_key": "LEAK_SHARED",
+            "primary_key": "LEAK_PRIMARY",
+            "user_data": "LEAK_USERDATA",
+            "custom_data": "LEAK_CUSTOM",
+        }
+        for name, value in fields.items():
+            with self.subTest(name=name):
+                plan = plan_with(
+                    {
+                        "actions": ["update"],
+                        "before": {name: "old"},
+                        "after": {name: value},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    }
+                )
+                out = render_str(plan)
+                self.assertNotIn(value, out)
+                self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_value_content_patterns_redact_both_sides(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"connection": "Server=tcp:old;Password=LEAK_OLD;"},
+                "after": {"connection": "Server=tcp:new;Password=LEAK_NEW;"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertNotIn("LEAK_OLD", out)
+        self.assertNotIn("LEAK_NEW", out)
+        self.assertNotIn("Password=", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_pem_and_akia_value_redaction(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"blob": "-----BEGIN RSA PRIVATE KEY-----\nLEAK_PEM"},
+                "after": {"blob": "AKIAIOSFODNN7EXAMPLE"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertNotIn("LEAK_PEM", out)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_false_positive_paths_are_not_redacted(self):
+        cases = {
+            "enable_encryption": "AES256",
+            "authorized_networks": "10.0.0.0/8",
+            "authentication_type": "IAM",
+            "certificate_arn": "arn:aws:acm:x",
+            "client_id": "00000000-1111",
+            "jwt_algorithm": "RS256",
+            "nonce_enabled": False,
+            "salt_length": 16,
+            "service_account_email": "foo@proj.iam.gserviceaccount.com",
+            "oauth_scopes": "cloud-platform",
+        }
+        after = dict(cases)
+        before = {key: "old" for key in cases}
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": before,
+                "after": after,
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertNotIn(pr.HIDDEN_VALUE, out)
+        self.assertIn("AES256", out)
+        self.assertIn("10.0.0.0/8", out)
+        self.assertIn("IAM", out)
+        self.assertIn("arn:aws:acm:x", out)
+        self.assertIn("00000000-1111", out)
+        self.assertIn("RS256", out)
+        md = render_markdown_str(plan)
+        self.assertIn("foo@proj.iam.gserviceaccount.com", md)
+        self.assertIn("foo@proj.iam.gserviceac", out)
+        self.assertIn("cloud-platform", out)
+
+    def test_invalid_redact_patterns_warn_and_are_ignored(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"note": "visible"},
+                "after": {"note": "still-visible"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        prior = os.environ.get("TFBRIEF_REDACT_PATTERNS")
+        stderr = io.StringIO()
+        try:
+            os.environ["TFBRIEF_REDACT_PATTERNS"] = "("
+            pr._extra_redact_patterns.cache_clear()
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                saved, sys.stderr = sys.stderr, stderr
+                try:
+                    pr.render(plan)
+                finally:
+                    sys.stderr = saved
+        finally:
+            pr._extra_redact_patterns.cache_clear()
+            if prior is None:
+                os.environ.pop("TFBRIEF_REDACT_PATTERNS", None)
+            else:
+                os.environ["TFBRIEF_REDACT_PATTERNS"] = prior
+        self.assertIn("still-visible", stdout.getvalue())
+        self.assertIn("ignoring invalid TFBRIEF_REDACT_PATTERNS", stderr.getvalue())
+
+
+class TestFlattenAndUnknownPaths(unittest.TestCase):
+    def test_list_elements_are_flattened(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"spec": {"containers": [{"image": "ghcr.io/demo/api:1.2.0"}]}},
+                "after": {"spec": {"containers": [{"image": "ghcr.io/demo/api:1.3.0"}]}},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertIn("spec.containers.0.ima", out)
+        self.assertIn("ghcr.io/demo/api:1.2.0", out)
+        self.assertIn("ghcr.io/demo/api:1.3.0", out)
+        md = render_markdown_str(plan)
+        self.assertIn("spec.containers.0.image", md)
+
+    def test_diff_aware_truncation_keeps_the_change(self):
+        prefix = "same-prefix-" * 8
+        old = prefix + "OLD-UNIQUE-TAIL"
+        new = prefix + "NEW-UNIQUE-TAIL"
+        shown_old = pr.shorten(old, 25, new)
+        shown_new = pr.shorten(new, 25, old)
+        self.assertLessEqual(len(shown_old), 25)
+        self.assertLessEqual(len(shown_new), 25)
+        self.assertIn("OLD-UNIQUE", shown_old)
+        self.assertIn("NEW-UNIQUE", shown_new)
+        self.assertTrue(shown_old.startswith("…") or shown_old.startswith("..."))
+
+    def test_after_unknown_only_paths_are_shown(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"name": "a"},
+                "after": {"name": "a"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": {"id": True, "arn": True},
+            }
+        )
+        out = render_str(plan)
+        self.assertIn("(known after apply)", out)
+        self.assertIn("id", out)
+        self.assertIn("arn", out)
+        self.assertNotIn("No known field-level differences", out)
+
+    def test_whole_after_unknown_true_with_empty_after(self):
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": True,
+            }
+        )
+        out = render_str(plan)
+        self.assertIn("(known after apply)", out)
+
+
+class TestMalformedPlan(unittest.TestCase):
+    def run_main(self, payload):
+        raw = payload if isinstance(payload, str) else json.dumps(payload)
+        stdin, sys.stdin = sys.stdin, io.StringIO(raw)
+        try:
+            buf = io.StringIO()
+            err = io.StringIO()
+            saved_err, sys.stderr = sys.stderr, err
+            try:
+                with redirect_stdout(buf):
+                    rc = pr.main([])
+            finally:
+                sys.stderr = saved_err
+            return rc, buf.getvalue(), err.getvalue()
+        finally:
+            sys.stdin = stdin
+
+    def test_non_object_json_returns_1(self):
+        for payload in ([], "nope", 3):
+            with self.subTest(payload=payload):
+                rc, _out, err = self.run_main(payload)
+                self.assertEqual(rc, 1)
+                self.assertIn("Invalid plan JSON", err)
+
+    def test_missing_change_is_skipped(self):
+        rc, out, err = self.run_main({"resource_changes": [{"address": "a.b"}]})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("already up to date", out)
+
+    def test_resource_changes_null_returns_0(self):
+        rc, out, err = self.run_main({"resource_changes": None})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("already up to date", out)
+
+    def test_output_changes_list_returns_0(self):
+        rc, out, err = self.run_main({"resource_changes": [], "output_changes": []})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("already up to date", out)
+
+    def test_empty_stdin_returns_1(self):
+        rc, _out, err = self.run_main("")
+        self.assertEqual(rc, 1)
+        self.assertIn("Invalid plan JSON", err)
+
+
+class TestMarkdownAddressEscaping(unittest.TestCase):
+    def test_html_in_address_and_path_is_escaped(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"<img>": "1"},
+                "after": {"<img>": "2"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="aws_thing.x[<img src=x onerror=alert(1)>]",
+        )
+        out = render_markdown_str(plan)
+        self.assertNotIn("<img src=x onerror=alert(1)>", out)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", out)
+        self.assertIn("&lt;img&gt;", out)
+
+
+class TestCreateDeleteOutputRendering(unittest.TestCase):
+    def test_create_and_delete_attributes_are_shown(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "aws_thing.new",
+                    "mode": "managed",
+                    "type": "aws_thing",
+                    "name": "new",
+                    "change": {
+                        "actions": ["create"],
+                        "before": None,
+                        "after": {"name": "created-resource"},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+                {
+                    "address": "aws_thing.old",
+                    "mode": "managed",
+                    "type": "aws_thing",
+                    "name": "old",
+                    "change": {
+                        "actions": ["delete"],
+                        "before": {"name": "removed-resource"},
+                        "after": None,
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+            ]
+        }
+        out = render_str(plan)
+        self.assertIn("created-resource", out)
+        self.assertIn("removed-resource", out)
+        self.assertIn("(not set)", out)
+        md = render_markdown_str(plan)
+        self.assertIn("created-resource", md)
+        self.assertIn("removed-resource", md)
+
+    def test_output_values_are_shown_and_redacted(self):
+        plan = {
+            "resource_changes": [],
+            "output_changes": {
+                "application_gateway_public_ip": {
+                    "actions": ["update"],
+                    "before": "20.10.1.5",
+                    "after": "20.10.1.8",
+                    "before_sensitive": False,
+                    "after_sensitive": False,
+                    "after_unknown": False,
+                },
+                "db_password": {
+                    "actions": ["update"],
+                    "before": "old-pass",
+                    "after": "new-pass",
+                    "before_sensitive": True,
+                    "after_sensitive": True,
+                    "after_unknown": False,
+                },
+            },
+        }
+        out = render_str(plan)
+        self.assertIn("20.10.1.5", out)
+        self.assertIn("20.10.1.8", out)
+        self.assertIn("application_gateway_public_ip", out)
+        self.assertIn("db_password", out)
+        self.assertNotIn("old-pass", out)
+        self.assertNotIn("new-pass", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+        md = render_markdown_str(plan)
+        self.assertIn("### Output changes", md)
+        self.assertIn("20.10.1.8", md)
+        self.assertNotIn("new-pass", md)
+
+    def test_forget_shows_before_values(self):
+        plan = plan_with(
+            {
+                "actions": ["forget"],
+                "before": {"name": "nic-legacy-imported"},
+                "after": None,
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="azurerm_network_interface.orphan",
+        )
+        plan["resource_changes"][0]["type"] = "azurerm_network_interface"
+        out = render_str(plan)
+        self.assertIn("nic-legacy-imported", out)
+
+
+class TestAttributeDiffCaps(unittest.TestCase):
+    def test_attribute_diffs_honor_resource_cap(self):
+        changes = [
+            {
+                "address": f"t.r[{i}]",
+                "mode": "managed",
+                "type": "t",
+                "name": "r",
+                "change": {
+                    "actions": ["update"],
+                    "before": {"n": i},
+                    "after": {"n": i + 1},
+                    "before_sensitive": False,
+                    "after_sensitive": False,
+                    "after_unknown": False,
+                },
+            }
+            for i in range(60)
+        ]
+        out = render_str({"resource_changes": changes})
+        diffs = out.split("ATTRIBUTE DIFFS", 1)[1]
+        headings = sum(1 for line in diffs.splitlines() if "UPDATE" in line and "t.r[" in line)
+        self.assertEqual(headings, pr.MAX_RESOURCES_SHOWN)
+        self.assertIn("Attribute diffs cap", out)
+        md = render_markdown_str({"resource_changes": changes})
+        self.assertIn("Attribute diffs cap", md)
+        self.assertEqual(md.count("#### "), pr.MAX_RESOURCES_SHOWN)
+
+
+class TestCliUx(unittest.TestCase):
+    def test_help_exits_0_and_prints_usage(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = pr.main(["--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Usage: tfbrief", buf.getvalue())
+        self.assertIn("--version", buf.getvalue())
+
+    def test_version_exits_0(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = pr.main(["--version"])
+        self.assertEqual(rc, 0)
+        self.assertIn("tfbrief", buf.getvalue())
+        from tfbrief import __version__
+        self.assertIn(__version__, buf.getvalue())
+
+    def test_file_argument_reads_plan(self):
+        import tempfile
+
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {"x": 1},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="aws_s3_bucket.example",
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
+            json.dump(plan, handle)
+            path = handle.name
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = pr.main([path])
+            self.assertEqual(rc, 0)
+            self.assertIn("aws_s3_bucket.example", buf.getvalue())
+        finally:
+            os.unlink(path)
+
+    def test_missing_file_returns_1(self):
+        err = io.StringIO()
+        saved, sys.stderr = sys.stderr, err
+        try:
+            rc = pr.main(["/tmp/tfbrief-does-not-exist.json"])
+        finally:
+            sys.stderr = saved
+        self.assertEqual(rc, 1)
+        self.assertIn("Cannot read plan file", err.getvalue())
+
+    def test_no_color_flag_and_env(self):
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {"x": 1},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        payload = json.dumps(plan)
+        stdin, sys.stdin = sys.stdin, io.StringIO(payload)
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = pr.main(["--no-color"])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("\033[", buf.getvalue())
+        finally:
+            sys.stdin = stdin
+
+        prior = os.environ.get("NO_COLOR")
+        try:
+            os.environ["NO_COLOR"] = "1"
+            out = render_str(plan)
+        finally:
+            if prior is None:
+                os.environ.pop("NO_COLOR", None)
+            else:
+                os.environ["NO_COLOR"] = prior
+        self.assertNotIn("\033[", out)
