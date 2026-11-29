@@ -20,7 +20,10 @@ STYLES = {
 
 HIDDEN_VALUE = "[REDACTED]"
 SECRET_NAME = re.compile(
-    r"secret|password|token|private.?key|credential|api.?key|access.?key",
+    r"secret|password|passwd|pwd|token|private.?key|credential|credentials|"
+    r"api.?key|access.?key|auth(?:_?key)?|bearer|client.?secret|"
+    r"connection.?string|encryption.?key|signing.?key|session.?key|ssh.?key|"
+    r"passphrase|private.?data|service.?account|oauth",
     re.IGNORECASE,
 )
 _MISSING = object()

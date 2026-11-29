@@ -1,13 +1,15 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.5)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.5)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.6)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.6)](https://pypi.org/project/tfbrief/)
 
-**TfBrief** turns [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) plan output into **readable CI logs**: a summary panel, per-resource actions, and attribute-level diffs. Use it in **Terraform**, **GitHub Actions**, and other **DevOps / IaC** pipelines when raw JSON is too noisy for reviewers.
+**TfBrief** is a **dependency-free** Python package that formats [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) into **human-readable CI logs** and **Markdown for pull-request reviews**: summary panels, resource actions, and attribute diffs—no jq scripts and no third-party runtime deps (stdlib only).
 
-- **Terraform plan review** without scrolling megabytes of JSON
-- **CI/CD** friendly — stdlib only, `pip install tfbrief`, one pipe on stdout
-- Optional **`--has-changes`** boolean for conditional `terraform apply`
+- **Terraform / OpenTofu plan formatter** for pipelines and **PR comments**
+- **`--format markdown`** for `GITHUB_STEP_SUMMARY` and issue comments
+- **`pip install tfbrief`** — one pipe on stdout; optional **`--has-changes`** apply gate
+
+**Canonical docs:** this README on [GitHub `main`](https://github.com/infroware/tfbrief/blob/main/README.md). [PyPI](https://pypi.org/project/tfbrief/) copies it on each **release** (push a `v*.*.*` tag after merging doc changes).
 
 **Install from PyPI:** [pypi.org/project/tfbrief](https://pypi.org/project/tfbrief/)
 
@@ -27,6 +29,10 @@
 Hashicorp’s JSON plan is complete but awkward in **pull request checks** and **pipeline logs**. TfBrief is a small Python CLI focused on **infrastructure-as-code** workflows: operators see what will **create, update, or delete** before apply, without a JSON viewer or custom jq scripts.
 
 Typical fit: **Terraform** modules in **GitHub Actions**, **GitLab CI**, or any job that already runs `terraform plan -out=tfplan`.
+
+### OpenTofu
+
+[OpenTofu](https://opentofu.org/) uses the same JSON plan shape as Terraform. Pipe **`tofu show -json tfplan`** into TfBrief the same way as `terraform show -json`.
 
 ## Install
 
@@ -75,7 +81,7 @@ terraform show -json tfplan | tfbrief --format markdown > plan-summary.md
 
 See [about_Character_Encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding). Linux runners (`GITHUB_STEP_SUMMARY`, `>>`) use UTF-8 by default.
 
-**Try on GitHub before a PyPI release:** copy [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml) into another repo’s `.github/workflows/`, set `TFBRIEF_GIT_REF` to the TfBrief branch you pushed, open a PR or run `workflow_dispatch`, then check the job **Summary** and the PR comment.
+**Markdown in another repo:** copy [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml) into `.github/workflows/`. The default install is **`pip install tfbrief`** from PyPI; optional env vars install from a Git ref for prerelease testing.
 
 ### Optional: `--has-changes` (apply gate)
 
@@ -123,7 +129,12 @@ Add `--has-changes` in a separate step only when a later step should run `terraf
 
 ## Security
 
-Redaction is **best-effort**. Treat CI logs as sensitive.
+TfBrief redacts values when:
+
+- Terraform marks them in `before_sensitive` / `after_sensitive`, or
+- The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `connection_string`, and similar).
+
+Redaction is **best-effort** (naming heuristics miss custom fields). Treat all CI and PR output as sensitive; use Terraform `sensitive = true` on values that must not appear in logs.
 
 ## License
 

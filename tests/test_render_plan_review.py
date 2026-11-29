@@ -397,6 +397,22 @@ class TestMarkdownOutput(unittest.TestCase):
         self.assertNotIn("new-secret", out)
         self.assertIn(pr.HIDDEN_VALUE, out)
 
+    def test_markdown_redacts_client_secret_by_attribute_name(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"settings": {"client_secret": "leak-a"}},
+                "after": {"settings": {"client_secret": "leak-b"}},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertNotIn("leak-a", out)
+        self.assertNotIn("leak-b", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
     def test_main_format_markdown_flag(self):
         stdin, sys.stdin = sys.stdin, io.StringIO(
             json.dumps(
