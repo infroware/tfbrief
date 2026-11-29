@@ -9,7 +9,7 @@ from tfbrief.review import (
     render_markdown,
 )
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 __all__ = [
     "HIDDEN_VALUE",
