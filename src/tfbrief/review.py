@@ -381,6 +381,26 @@ def md_cell(value: str) -> str:
     return value.replace("|", "\\|").replace("\n", " ")
 
 
+def md_action_label(action: str) -> str:
+    icon, _, label = STYLES[action]
+    return f"{icon} **{label}**"
+
+
+def markdown_distribution_bar(groups: dict[str, list], total: int) -> str:
+    """Emoji strip matching the terminal summary bar (GitHub-safe, no ANSI)."""
+    if not total:
+        return ""
+    active = [action for action in STYLES if groups[action]]
+    exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
+    segments = {action: int(exact[action]) for action in active}
+    remaining = BAR_WIDTH - sum(segments.values())
+    for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[
+        :remaining
+    ]:
+        segments[action] += 1
+    return "".join(STYLES[action][0] * segments[action] for action in active)
+
+
 def render_markdown(plan: dict[str, Any]) -> None:
     """Render plan summary as Markdown (for PR comments and job summaries)."""
     groups = group_resources(plan)
@@ -393,23 +413,27 @@ def render_markdown(plan: dict[str, Any]) -> None:
     print("## TfBrief plan summary")
     print()
     if total:
+        bar = markdown_distribution_bar(groups, total)
+        if bar:
+            print(bar)
+            print()
         print(f"**Resource changes:** {total}")
         print()
         print("| Action | Count | Share |")
         print("| --- | ---: | ---: |")
-        for action, (_, _, label) in STYLES.items():
+        for action, (_, _, _label) in STYLES.items():
             if action == "other" and not groups[action]:
                 continue
             count = len(groups[action])
             share = (count / total * 100) if total else 0
-            print(f"| {label} | {count} | {share:.1f}% |")
+            print(f"| {md_action_label(action)} | {count} | {share:.1f}% |")
         print()
     if output_changes:
-        print(f"**Output changes:** {output_changes}")
+        print(f"📤 **Output changes:** {output_changes}")
         print()
     if groups["forget"]:
         print(
-            "> **Note:** Stop managing removes Terraform tracking only; "
+            "> 🔵 **Note:** Stop managing removes Terraform tracking only; "
             "the resource stays in the cloud."
         )
         print()
@@ -429,11 +453,10 @@ def render_markdown(plan: dict[str, Any]) -> None:
     print("| --- | --- |")
     shown = 0
     for action, resources in groups.items():
-        _, _, label = STYLES[action]
         for address, _, _ in resources:
             if shown >= MAX_RESOURCES_SHOWN:
                 break
-            print(f"| {md_cell(label)} | {md_cell(address)} |")
+            print(f"| {md_action_label(action)} | {md_cell(address)} |")
             shown += 1
         if shown >= MAX_RESOURCES_SHOWN:
             break
@@ -453,19 +476,24 @@ def render_markdown(plan: dict[str, Any]) -> None:
     for action in ("replace", "update"):
         resources = groups[action]
         _, _, label = STYLES[action]
+        icon = STYLES[action][0]
         for address, resource_type, change in resources:
             fields = list(changed_fields(change))
-            print(f"#### {label} — `{md_cell(resource_type)}` — `{md_cell(address)}`")
+            print(
+                f"#### {icon} {label} — `{md_cell(resource_type)}` — `{md_cell(address)}`"
+            )
             print()
             if not fields:
                 print("_No known field-level differences._")
                 print()
                 continue
-            print("| Attribute | Before | After |")
+            print("| Attribute | 🔴 Before | 🟢 After |")
             print("| --- | --- | --- |")
             for path, old, new in fields[:MAX_FIELDS_SHOWN]:
+                before = md_cell(old)
+                after = md_cell(new)
                 print(
-                    f"| {md_cell(path)} | {md_cell(old)} | {md_cell(new)} |"
+                    f"| {md_cell(path)} | <del>{before}</del> | **{after}** |"
                 )
             if len(fields) > MAX_FIELDS_SHOWN:
                 print()
