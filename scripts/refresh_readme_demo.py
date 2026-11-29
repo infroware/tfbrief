@@ -13,8 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+PYPROJECT = ROOT / "pyproject.toml"
 FIXTURE = ROOT / "fixtures" / "minimal-plan.json"
 DEMO_SVG = ROOT / "docs" / "demo.svg"
+GITHUB_REPO = "infroware/tfbrief"
 START = "<!-- tfbrief-demo:start -->"
 END = "<!-- tfbrief-demo:end -->"
 CSI = re.compile(r"\x1b\[([0-9;]*)m")
@@ -200,13 +202,32 @@ def ansi_to_svg(demo_ansi: str) -> tuple[str, int, int]:
     return "\n".join(parts), width, height
 
 
-def build_block() -> str:
+def package_version() -> str:
+    text = PYPROJECT.read_text(encoding="utf-8")
+    match = re.search(r'^version = "([^"]+)"', text, flags=re.M)
+    if not match:
+        raise SystemExit("Could not read version from pyproject.toml")
+    return match.group(1)
+
+
+def demo_image_url(version: str) -> str:
+    """Absolute URL so PyPI and GitHub both render the example screenshot."""
+    return (
+        f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/tags/v{version}/docs/demo.svg"
+    )
+
+
+def build_block(version: str) -> str:
+    img = demo_image_url(version)
+    fixture = (
+        f"https://github.com/{GITHUB_REPO}/blob/v{version}/fixtures/minimal-plan.json"
+    )
     return f"""{START}
 <details open>
-<summary><strong>Example output</strong> (fixture <a href="fixtures/minimal-plan.json"><code>minimal-plan.json</code></a>)</summary>
+<summary><strong>Example output</strong> (fixture <a href="{fixture}"><code>minimal-plan.json</code></a>)</summary>
 
 <div style="width:100%;overflow-x:auto">
-  <img src="docs/demo.svg" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
+  <img src="{img}" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
 </div>
 
 </details>
@@ -223,7 +244,7 @@ def main() -> int:
     DEMO_SVG.parent.mkdir(parents=True, exist_ok=True)
     DEMO_SVG.write_text(svg, encoding="utf-8", newline="\n")
 
-    block = build_block()
+    block = build_block(package_version())
     readme = README.read_text(encoding="utf-8")
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.DOTALL)
     if not pattern.search(readme):

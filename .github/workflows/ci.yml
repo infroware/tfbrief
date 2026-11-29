@@ -29,6 +29,28 @@ jobs:
           cat /tmp/tfbrief-demo.txt
           echo "::endgroup::"
 
+  action-smoke:
+    name: Composite action smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tfbrief
+        with:
+          plan-path: fixtures/minimal-plan.json
+          package: "."
+      - uses: ./.github/actions/tfbrief
+        with:
+          plan-path: fixtures/minimal-plan.json
+          package: "."
+          format: markdown
+      - id: gate
+        uses: ./.github/actions/tfbrief
+        with:
+          plan-path: fixtures/minimal-plan.json
+          package: "."
+          has-changes: "true"
+      - run: test "${{ steps.gate.outputs.has-changes }}" = "true"
+
   readme-demo:
     name: Refresh README example text
     needs: test

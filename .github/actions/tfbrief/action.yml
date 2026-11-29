@@ -1,0 +1,81 @@
+name: TfBrief
+description: Format terraform show -json plan output for CI logs or Markdown (PyPI package).
+
+inputs:
+  plan-path:
+    description: Path to a Terraform plan JSON file (from terraform show -json or tofu show -json).
+    required: true
+  format:
+    description: "text (default) or markdown"
+    required: false
+    default: text
+  package:
+    description: pip install spec (PyPI version, git URL, or editable).
+    required: false
+    default: tfbrief
+  python-version:
+    description: Python version for setup-python.
+    required: false
+    default: "3.12"
+  has-changes:
+    description: When true, stdout is only true/false (apply gate); format is ignored.
+    required: false
+    default: "false"
+  append-summary:
+    description: When format is markdown and this is true, append output to GITHUB_STEP_SUMMARY.
+    required: false
+    default: "false"
+  summary-title:
+    description: Heading used when append-summary is true.
+    required: false
+    default: "## Terraform plan (TfBrief)"
+
+outputs:
+  has-changes:
+    description: "true or false when has-changes input is true"
+    value: ${{ steps.run.outputs.has-changes }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install TfBrief
+      shell: bash
+      run: pip install -q "${{ inputs.package }}"
+
+    - name: Run TfBrief
+      id: run
+      shell: bash
+      env:
+        PLAN_PATH: ${{ inputs.plan-path }}
+        FORMAT: ${{ inputs.format }}
+        WANT_CHANGES: ${{ inputs.has-changes }}
+        APPEND_SUMMARY: ${{ inputs.append-summary }}
+        SUMMARY_TITLE: ${{ inputs.summary-title }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$PLAN_PATH" ]; then
+          echo "plan-path not found: $PLAN_PATH" >&2
+          exit 1
+        fi
+        if [ "$WANT_CHANGES" = "true" ]; then
+          result="$(tfbrief --has-changes < "$PLAN_PATH")"
+          echo "has-changes=$result" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$result"
+          exit 0
+        fi
+        if [ "$FORMAT" = "markdown" ] || [ "$FORMAT" = "md" ]; then
+          if [ "$APPEND_SUMMARY" = "true" ]; then
+            {
+              printf '%s\n\n' "$SUMMARY_TITLE"
+              tfbrief --format markdown < "$PLAN_PATH"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            tfbrief --format markdown < "$PLAN_PATH"
+          fi
+        else
+          tfbrief < "$PLAN_PATH"
+        fi

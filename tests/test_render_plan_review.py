@@ -3,6 +3,7 @@
 
 import io
 import json
+import os
 import re
 import sys
 import unittest
@@ -395,6 +396,47 @@ class TestMarkdownOutput(unittest.TestCase):
         out = render_markdown_str(plan)
         self.assertNotIn("old-secret", out)
         self.assertNotIn("new-secret", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_markdown_redacts_nested_db_master_password(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"connection": {"db_master_password": "leak-old"}},
+                "after": {"connection": {"db_master_password": "leak-new"}},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertNotIn("leak-old", out)
+        self.assertNotIn("leak-new", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_extra_redact_patterns_env(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"labels": {"cost_center_id": "visible"}},
+                "after": {"labels": {"cost_center_id": "abc-123"}},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        prior = os.environ.get("TFBRIEF_REDACT_PATTERNS")
+        try:
+            os.environ["TFBRIEF_REDACT_PATTERNS"] = "cost_center_id"
+            pr._extra_redact_patterns.cache_clear()
+            out = render_markdown_str(plan)
+        finally:
+            pr._extra_redact_patterns.cache_clear()
+            if prior is None:
+                os.environ.pop("TFBRIEF_REDACT_PATTERNS", None)
+            else:
+                os.environ["TFBRIEF_REDACT_PATTERNS"] = prior
+        self.assertNotIn("abc-123", out)
         self.assertIn(pr.HIDDEN_VALUE, out)
 
     def test_markdown_redacts_client_secret_by_attribute_name(self):

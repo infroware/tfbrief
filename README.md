@@ -1,7 +1,7 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.6)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.6)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.7)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.7)](https://pypi.org/project/tfbrief/)
 
 **TfBrief** is a **dependency-free** Python package that formats [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) into **human-readable CI logs** and **Markdown for pull-request reviews**: summary panels, resource actions, and attribute diffs—no jq scripts and no third-party runtime deps (stdlib only).
 
@@ -15,10 +15,10 @@
 
 <!-- tfbrief-demo:start -->
 <details open>
-<summary><strong>Example output</strong> (fixture <a href="fixtures/minimal-plan.json"><code>minimal-plan.json</code></a>)</summary>
+<summary><strong>Example output</strong> (fixture <a href="https://github.com/infroware/tfbrief/blob/v0.1.7/fixtures/minimal-plan.json"><code>minimal-plan.json</code></a>)</summary>
 
 <div style="width:100%;overflow-x:auto">
-  <img src="docs/demo.svg" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
+  <img src="https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v0.1.7/docs/demo.svg" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
 </div>
 
 </details>
@@ -108,6 +108,36 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
 
 ### GitHub Actions
 
+**Composite action** (no hand-rolled `pip install`):
+
+```yaml
+- run: terraform plan -out=tfplan
+- run: terraform show -json tfplan > plan.json
+
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+  with:
+    plan-path: plan.json
+
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+  with:
+    plan-path: plan.json
+    format: markdown
+    append-summary: "true"
+
+- id: gate
+  uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+  with:
+    plan-path: plan.json
+    has-changes: "true"
+
+- if: steps.gate.outputs.has-changes == 'true'
+  run: terraform apply tfplan
+```
+
+Pin the `@v0.1.7` ref to a release tag. Override `package: tfbrief==0.1.7` if you need a specific PyPI version.
+
+**Shell one-liner:**
+
 ```yaml
 - uses: actions/setup-python@v5
   with:
@@ -117,22 +147,14 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
 
 Post a Markdown plan summary on pull requests: use [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml). It appends to `GITHUB_STEP_SUMMARY`, **updates one PR comment** (marker `<!-- tfbrief-plan-summary:v1 -->`), skips comments on **fork PRs** (read-only token), and tolerates comment permission errors.
 
-Or append to the job summary:
-
-```yaml
-- run: |
-    echo '## Terraform plan' >> $GITHUB_STEP_SUMMARY
-    terraform show -json tfplan | tfbrief --format markdown >> $GITHUB_STEP_SUMMARY
-```
-
-Add `--has-changes` in a separate step only when a later step should run `terraform apply` conditionally.
-
 ## Security
 
 TfBrief redacts values when:
 
 - Terraform marks them in `before_sensitive` / `after_sensitive`, or
-- The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `connection_string`, and similar).
+- The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `db_master_password`, nested segments, and similar).
+
+Set **`TFBRIEF_REDACT_PATTERNS`** to a comma-separated list of extra regexes (attribute path or segment) for custom names, e.g. `internal_id,^.+\.vault\.`.
 
 Redaction is **best-effort** (naming heuristics miss custom fields). Treat all CI and PR output as sensitive; use Terraform `sensitive = true` on values that must not appear in logs.
 

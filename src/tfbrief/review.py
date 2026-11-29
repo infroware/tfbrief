@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import sys
+from functools import lru_cache
 from typing import Any, Iterable
 
 STYLES = {
@@ -23,7 +25,16 @@ SECRET_NAME = re.compile(
     r"secret|password|passwd|pwd|token|private.?key|credential|credentials|"
     r"api.?key|access.?key|auth(?:_?key)?|bearer|client.?secret|"
     r"connection.?string|encryption.?key|signing.?key|session.?key|ssh.?key|"
-    r"passphrase|private.?data|service.?account|oauth",
+    r"passphrase|private.?data|service.?account|oauth|master.?key|db.?pass|"
+    r"encryption|signing|hmac|salt|nonce|jwt|certificate|cert.?pem",
+    re.IGNORECASE,
+)
+SEGMENT_SECRET = re.compile(
+    r"(^|_)"
+    r"(master_?pass(word)?|db_?pass(word)?|admin_?pass(word)?|root_?pass(word)?|"
+    r"api_?token|auth_?token|refresh_?token|access_?token|id_?token|"
+    r"secret_?key|signing_?secret|private_?key|client_?id)"
+    r"(_|$)",
     re.IGNORECASE,
 )
 _MISSING = object()
@@ -101,13 +112,43 @@ def union_masks(left: Any, right: Any) -> Any:
     return False
 
 
+@lru_cache(maxsize=1)
+def _extra_redact_patterns() -> tuple[re.Pattern[str], ...]:
+    patterns: list[re.Pattern[str]] = []
+    raw = os.environ.get("TFBRIEF_REDACT_PATTERNS", "")
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            patterns.append(re.compile(part, re.IGNORECASE))
+        except re.error:
+            continue
+    return tuple(patterns)
+
+
+def path_looks_secret(path: str) -> bool:
+    if SECRET_NAME.search(path):
+        return True
+    for pattern in _extra_redact_patterns():
+        if pattern.search(path):
+            return True
+    for segment in path.split("."):
+        if SECRET_NAME.search(segment) or SEGMENT_SECRET.search(segment):
+            return True
+        for pattern in _extra_redact_patterns():
+            if pattern.search(segment):
+                return True
+    return False
+
+
 def display_value(
     value: Any,
     path: str,
     sensitive_mask: Any,
     unknown_mask: Any | None = None,
 ) -> str:
-    if SECRET_NAME.search(path) or marked(sensitive_mask, path):
+    if marked(sensitive_mask, path) or path_looks_secret(path):
         return HIDDEN_VALUE
     if unknown_mask is not None and marked(unknown_mask, path):
         return "(known after apply)"
