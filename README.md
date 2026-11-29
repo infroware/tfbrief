@@ -1,7 +1,7 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/pypi/v/tfbrief)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300)](https://pypi.org/project/tfbrief/)
 
 **TfBrief** turns [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) plan output into **readable CI logs**: a summary panel, per-resource actions, and attribute-level diffs. Use it in **Terraform**, **GitHub Actions**, and other **DevOps / IaC** pipelines when raw JSON is too noisy for reviewers.
 
