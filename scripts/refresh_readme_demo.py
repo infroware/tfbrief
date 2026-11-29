@@ -67,6 +67,7 @@ class Run:
 
 def render_demo() -> str:
     env = os.environ.copy()
+    env.pop("NO_COLOR", None)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     proc = subprocess.run(
