@@ -471,7 +471,11 @@ def resource_table_width(groups: dict[str, list]) -> int:
         address
         for _action, address, _resource_type, _change in iter_changed_resources(groups)
     ][:MAX_RESOURCES_SHOWN]
-    longest = max((len(address) for address in addresses), default=0)
+    module_labels = [f"Module: {module_path(address)}" for address in addresses]
+    longest = max(
+        (*[len(address) for address in addresses], *(len(label) for label in module_labels)),
+        default=0,
+    )
     resource_width = max(len("RESOURCE ADDRESS"), longest)
     resource_width = min(resource_width, PANEL_WIDTH + 2 - action_width - 7)
     return action_width + resource_width + 7
@@ -532,15 +536,29 @@ def render_resource_table(groups: dict[str, list], table_width: int) -> None:
     print(table_border)
     shown = 0
     total = sum(map(len, groups.values()))
+    current_module: str | None = None
     for action, address, _resource_type, _change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
+        module = module_path(address)
+        if module != current_module:
+            module_cell = compact(f"Module: {module}", resource_width).ljust(resource_width)
+            print(
+                color(
+                    f"| {' ' * action_width} | {module_cell} |",
+                    "36",
+                )
+            )
+            print(table_border)
+            current_module = module
         _, shade, label = STYLES[action]
         action_cell = color(label.ljust(action_width), shade)
         print(f"| {action_cell} | {compact(address, resource_width).ljust(resource_width)} |")
         print(table_border)
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.resources_list_capped = True
         print(
             f"Resource list cap: showing {shown} of {total}; "
             f"{total - shown} more resource(s) not shown."
@@ -790,19 +808,33 @@ def _render_markdown(plan: dict[str, Any]) -> None:
             render_markdown_output_diffs(plan)
         else:
             print("No resource changes. The infrastructure is already up to date.")
+        if ctx is not None:
+            render_markdown_footers(ctx, groups, plan)
         return
+
+    destructive = destructive_change_count(groups)
+    if destructive:
+        print(f"âš  **{destructive} destructive change(s)** (replace/delete) â€” review before apply.")
+        print()
 
     print("### Resource actions")
     print()
     print("| Action | Resource address |")
     print("| --- | --- |")
     shown = 0
+    current_module: str | None = None
     for action, address, _resource_type, _change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
+        module = module_path(address)
+        if module != current_module:
+            print(f"| | **Module `{md_cell(module)}`** |")
+            current_module = module
         print(f"| {md_action_label(action)} | {md_html_text(address)} |")
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.resources_list_capped = True
         print()
         print(
             f"*Resource list cap: showing {shown} of {total}; "
@@ -813,9 +845,15 @@ def _render_markdown(plan: dict[str, Any]) -> None:
     print("### Attribute changes")
     print()
     shown = 0
+    current_module = None
     for action, address, resource_type, change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
+        module = module_path(address)
+        if module != current_module:
+            print(f"##### Module `{md_cell(module)}`")
+            print()
+            current_module = module
         icon, _, label = STYLES[action]
         fields = list(changed_fields(change, resource_type))
         print(
