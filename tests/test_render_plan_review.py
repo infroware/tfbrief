@@ -453,7 +453,8 @@ class TestMarkdownOutput(unittest.TestCase):
             address="aws_s3_bucket.example",
         )
         out = render_markdown_str(plan)
-        self.assertIn("## 📋 TfBrief", out)
+        self.assertIn("**TfBrief**", out)
+        self.assertIn('align="center"', out)
         self.assertIn("Terraform", out)
         self.assertIn("🟢 **CREATE**", out)
         self.assertIn("### Resource actions", out)
@@ -569,7 +570,7 @@ class TestMarkdownOutput(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = pr.main(["--format", "markdown"])
             self.assertEqual(rc, 0)
-            self.assertIn("## 📋 TfBrief", buf.getvalue())
+            self.assertIn("**TfBrief**", buf.getvalue())
         finally:
             sys.stdin = stdin
 

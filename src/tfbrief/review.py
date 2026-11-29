@@ -569,12 +569,28 @@ def plan_report_header(plan: dict[str, Any]) -> str:
     return f"TfBrief {TFBRIEF_HEADER_EMOJI}"
 
 
+def print_plan_header(plan: dict[str, Any]) -> None:
+    """Centered title with bold package name (plain width matches summary table)."""
+    text = plan_report_header(plan)
+    pad = max(0, (TABLE_OUTER_WIDTH - display_width(text)) // 2)
+    prefix = " " * pad
+    if not use_color():
+        print(prefix + text)
+        return
+    bold_name = "\033[1;36mTfBrief\033[0m"
+    rest = text[len("TfBrief") :]
+    dim = f"\033[36m{rest}\033[0m" if rest else ""
+    print(prefix + bold_name + dim)
+
+
 def markdown_plan_title(plan: dict[str, Any]) -> str:
     version = plan.get("terraform_version")
     if isinstance(version, str) and version.strip():
         ver = md_html_text(version.strip())
-        return f"## {TFBRIEF_HEADER_EMOJI} TfBrief · Terraform {ver}"
-    return f"## {TFBRIEF_HEADER_EMOJI} TfBrief"
+        body = f"{TFBRIEF_HEADER_EMOJI} **TfBrief** · Terraform {ver}"
+    else:
+        body = f"{TFBRIEF_HEADER_EMOJI} **TfBrief**"
+    return f'<p align="center">{body}</p>'
 
 
 def render_check_results(plan: dict[str, Any]) -> None:
@@ -703,7 +719,7 @@ def render_summary(
 ) -> int:
     del panel_width
     total = sum(map(len, groups.values()))
-    print(color(plan_report_header(plan), "36"))
+    print_plan_header(plan)
     rows: list[list[str]] = []
     shades: list[list[str | None]] = []
     shown = 0
