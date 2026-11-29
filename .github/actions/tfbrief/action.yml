@@ -12,7 +12,7 @@ inputs:
   package:
     description: pip install spec (PyPI version, git URL, or editable).
     required: false
-    default: tfbrief
+    default: tfbrief==0.1.9
   python-version:
     description: Python version for setup-python.
     required: false
@@ -44,7 +44,9 @@ runs:
 
     - name: Install TfBrief
       shell: bash
-      run: pip install -q "${{ inputs.package }}"
+      env:
+        TFBRIEF_PACKAGE: ${{ inputs.package }}
+      run: pip install -q "$TFBRIEF_PACKAGE"
 
     - name: Run TfBrief
       id: run

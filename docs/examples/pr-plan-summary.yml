@@ -32,7 +32,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install TfBrief
-        run: pip install -q "${{ env.TFBRIEF_INSTALL }}"
+        env:
+          TFBRIEF_INSTALL: ${{ env.TFBRIEF_INSTALL }}
+        run: pip install -q "$TFBRIEF_INSTALL"
 
       - name: Obtain plan JSON
         id: plan
