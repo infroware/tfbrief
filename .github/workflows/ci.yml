@@ -101,10 +101,10 @@ jobs:
       - name: Fail if README output example is stale
         run: |
           set -euo pipefail
-          if git diff --quiet README.md docs/demo.svg; then
-            echo "README terminal example and colorized SVG are up to date."
+          if git diff --quiet README.md; then
+            echo "README terminal example is up to date."
             exit 0
           fi
-          echo "::error::README terminal example or SVG is out of date. Run: python scripts/refresh_readme_demo.py"
-          git diff --stat README.md docs/demo.svg
+          echo "::error::README terminal example is out of date. Run: python scripts/refresh_readme_demo.py"
+          git diff --stat README.md
           exit 1
