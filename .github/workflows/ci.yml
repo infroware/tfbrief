@@ -52,12 +52,9 @@ jobs:
       - run: test "${{ steps.gate.outputs.has-changes }}" = "true"
 
   readme-demo:
-    name: Refresh README example text
+    name: Verify README demo assets
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,15 +64,17 @@ jobs:
         run: pip install -e .
       - name: Install SVG to PNG converter
         run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
-      - name: Update README demo block
+      - name: Regenerate README demo block (compare only)
         env:
           PYTHONIOENCODING: utf-8
         run: python scripts/refresh_readme_demo.py
-      - name: Commit README if demo changed
+      - name: Fail if demo files are stale
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md docs/demo.svg docs/demo.png
-          git diff --staged --quiet && echo "No demo changes." && exit 0
-          git commit -m "ci: refresh README TfBrief example output"
-          git push
+          set -euo pipefail
+          if git diff --quiet README.md docs/demo.svg docs/demo.png; then
+            echo "README demo block, demo.svg, and demo.png are up to date."
+            exit 0
+          fi
+          echo "::error::README demo is out of date. Run: python scripts/refresh_readme_demo.py"
+          git diff --stat README.md docs/demo.svg docs/demo.png
+          exit 1

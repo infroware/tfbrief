@@ -21,9 +21,12 @@ python -m pytest
 After changing terminal output formatting, refresh the SVG/PNG used in the README (PNG is what PyPI shows; SVG is kept for GitHub fidelity):
 
 ```bash
-# Windows: pip install cairosvg  OR use WSL with librsvg2-bin
+# Windows: pip install pymupdf  OR use WSL with librsvg2-bin
 python scripts/refresh_readme_demo.py
+git add README.md docs/demo.svg docs/demo.png
 ```
+
+CI checks that these files match the generator (no auto-push to protected `main`).
 
 ## Releases
 
