@@ -347,6 +347,21 @@ class TestStdoutEncoding(unittest.TestCase):
 
 
 class TestMarkdownOutput(unittest.TestCase):
+    def test_markdown_output_is_capped_by_utf8_byte_size(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"description": "old"},
+                "after": {"description": "🔐" * pr.MAX_MARKDOWN_BYTES},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertLessEqual(len(out.encode("utf-8")), pr.MAX_MARKDOWN_BYTES)
+        self.assertIn("Summary truncated to fit the comment size limit", out)
+
     def test_markdown_has_summary_tables(self):
         plan = plan_with(
             {
@@ -796,6 +811,24 @@ class TestMalformedPlan(unittest.TestCase):
         rc, _out, err = self.run_main("")
         self.assertEqual(rc, 1)
         self.assertIn("Invalid plan JSON", err)
+
+    def test_invalid_utf8_file_returns_clean_error(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("wb", suffix=".json", delete=False) as handle:
+            handle.write(b"{\xff}")
+            path = handle.name
+        err = io.StringIO()
+        saved_err, sys.stderr = sys.stderr, err
+        try:
+            with redirect_stdout(io.StringIO()):
+                rc = pr.main([path])
+        finally:
+            sys.stderr = saved_err
+            os.unlink(path)
+        self.assertEqual(rc, 1)
+        self.assertIn("Invalid plan encoding", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
 
 
 class TestMarkdownAddressEscaping(unittest.TestCase):

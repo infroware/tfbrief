@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import html
+import io
 import json
 import os
 import re
 import sys
+from contextlib import redirect_stdout
 from functools import lru_cache
 from typing import Any, Iterable, NamedTuple
 
@@ -68,6 +70,8 @@ PANEL_WIDTH = 96
 BAR_WIDTH = 30
 MAX_RESOURCES_SHOWN = 50
 MAX_FIELDS_SHOWN = 40
+MAX_MARKDOWN_BYTES = 50_000
+MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
 
 USAGE = (
     "Usage: tfbrief [--has-changes] [--format text|markdown] [plan.json]\n"
@@ -743,8 +747,8 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
         print()
 
 
-def render_markdown(plan: dict[str, Any]) -> None:
-    """Render plan summary as Markdown (for PR comments and job summaries)."""
+def _render_markdown(plan: dict[str, Any]) -> None:
+    """Render the complete Markdown summary before applying the output-size cap."""
     groups = group_resources(plan)
     total = sum(map(len, groups.values()))
     output_changes = output_change_count(plan)
@@ -833,6 +837,27 @@ def render_markdown(plan: dict[str, Any]) -> None:
         print()
 
     render_markdown_output_diffs(plan)
+
+
+def render_markdown(plan: dict[str, Any]) -> None:
+    """Render a size-bounded Markdown summary for PR comments and job summaries."""
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        _render_markdown(plan)
+    rendered = buffer.getvalue()
+    encoded = rendered.encode("utf-8")
+    note = MARKDOWN_TRUNCATION_NOTE
+    note_bytes = note.encode("utf-8")
+    if len(encoded) <= MAX_MARKDOWN_BYTES:
+        print(rendered, end="")
+        return
+
+    budget = MAX_MARKDOWN_BYTES - len(note_bytes)
+    prefix = encoded[:budget].decode("utf-8", errors="ignore")
+    last_newline = prefix.rfind("\n")
+    if last_newline >= 0:
+        prefix = prefix[:last_newline]
+    print(prefix + note, end="")
 
 
 def parse_args(argv: list[str]) -> Options | None:
@@ -937,6 +962,9 @@ def main(argv: list[str] | None = None) -> int:
         plan = load_plan(parsed.plan_path)
     except json.JSONDecodeError as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
+        return 1
+    except UnicodeError as error:
+        print(f"Invalid plan encoding: {error}", file=sys.stderr)
         return 1
     except TypeError as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
