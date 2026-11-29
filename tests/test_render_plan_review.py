@@ -365,6 +365,22 @@ class TestMarkdownOutput(unittest.TestCase):
         self.assertIn("aws_s3_bucket.example", out)
         self.assertNotIn("\u256d", out)
 
+    def test_markdown_escapes_html_in_attribute_cells(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"note": "<b>old</b> & \"x\""},
+                "after": {"note": "<script>alert(1)</script>"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_markdown_str(plan)
+        self.assertIn("&lt;b&gt;old&lt;/b&gt;", out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", out)
+        self.assertNotIn("<script>alert(1)</script>", out)
+
     def test_markdown_redacts_secrets(self):
         plan = plan_with(
             {

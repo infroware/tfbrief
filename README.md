@@ -109,25 +109,7 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
 - run: pip install -q tfbrief && terraform show -json tfplan | tfbrief
 ```
 
-Post a Markdown plan summary on pull requests (pseudo-steps — wire to your PR comment action):
-
-```yaml
-- name: Plan summary (Markdown)
-  run: |
-    terraform show -json tfplan | tfbrief --format markdown > plan-summary.md
-- name: Comment on PR
-  uses: actions/github-script@v7
-  with:
-    script: |
-      const fs = require('fs');
-      const body = fs.readFileSync('plan-summary.md', 'utf8');
-      github.rest.issues.createComment({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        issue_number: context.issue.number,
-        body,
-      });
-```
+Post a Markdown plan summary on pull requests: use [docs/examples/pr-plan-summary.yml](docs/examples/pr-plan-summary.yml). It appends to `GITHUB_STEP_SUMMARY`, **updates one PR comment** (marker `<!-- tfbrief-plan-summary:v1 -->`), skips comments on **fork PRs** (read-only token), and tolerates comment permission errors.
 
 Or append to the job summary:
 

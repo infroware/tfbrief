@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import sys
@@ -381,6 +382,11 @@ def md_cell(value: str) -> str:
     return value.replace("|", "\\|").replace("\n", " ")
 
 
+def md_html_text(value: str) -> str:
+    """Escape table cell text for safe use inside HTML tags in GitHub Markdown."""
+    return html.escape(md_cell(value), quote=False)
+
+
 def md_action_label(action: str) -> str:
     icon, _, label = STYLES[action]
     return f"{icon} **{label}**"
@@ -490,10 +496,9 @@ def render_markdown(plan: dict[str, Any]) -> None:
             print("| Attribute | 🔴 Before | 🟢 After |")
             print("| --- | --- | --- |")
             for path, old, new in fields[:MAX_FIELDS_SHOWN]:
-                before = md_cell(old)
-                after = md_cell(new)
                 print(
-                    f"| {md_cell(path)} | <del>{before}</del> | **{after}** |"
+                    f"| {md_cell(path)} | <del>{md_html_text(old)}</del> "
+                    f"| <strong>{md_html_text(new)}</strong> |"
                 )
             if len(fields) > MAX_FIELDS_SHOWN:
                 print()
