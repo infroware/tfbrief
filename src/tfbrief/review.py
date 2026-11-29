@@ -101,6 +101,43 @@ class Options(NamedTuple):
     show_help: bool = False
     show_version: bool = False
     no_color: bool = False
+    include_actions: frozenset[str] | None = None
+    address_match: re.Pattern[str] | None = None
+
+
+@dataclass
+class RenderContext:
+    include_actions: frozenset[str] | None = None
+    address_pattern: re.Pattern[str] | None = None
+    redaction_count: int = 0
+    resources_list_capped: bool = field(default=False)
+    attribute_diffs_capped: bool = field(default=False)
+    output_list_capped: bool = field(default=False)
+    markdown_truncated: bool = field(default=False)
+
+    @classmethod
+    def from_options(cls, options: Options) -> RenderContext:
+        return cls(
+            include_actions=options.include_actions,
+            address_pattern=options.address_match,
+        )
+
+
+_active_render: RenderContext | None = None
+
+
+def module_path(address: str) -> str:
+    """Terraform module prefix from a resource address (root if unmodule)."""
+    segments = address.split(".")
+    modules: list[str] = []
+    index = 0
+    while index < len(segments):
+        if segments[index] == "module" and index + 1 < len(segments):
+            modules.append(f"module.{segments[index + 1]}")
+            index += 2
+        else:
+            break
+    return ".".join(modules) if modules else "(root)"
 
 
 def disable_color() -> None:
@@ -252,12 +289,16 @@ def display_value(
         or marked(sensitive_mask, path)
         or path_looks_secret(path, resource_type)
     ):
+        if _active_render is not None:
+            _active_render.redaction_count += 1
         return HIDDEN_VALUE
     if unknown_mask is not None and marked(unknown_mask, path):
         return "(known after apply)"
     if value is _MISSING:
         return "(not set)"
     if value_looks_secret(value):
+        if _active_render is not None:
+            _active_render.redaction_count += 1
         return HIDDEN_VALUE
     return plain(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
@@ -637,7 +678,11 @@ def render_summary(
     return total
 
 
-def render_resource_table(groups: dict[str, list], table_width: int) -> None:
+def render_resource_table(
+    groups: dict[str, list],
+    table_width: int,
+    ctx: RenderContext | None = None,
+) -> None:
     action_width = max(len("ACTION"), *(len(style[2]) for style in STYLES.values()))
     resource_width = table_width - action_width - 7
     table_border = "+" + "-" * (action_width + 2) + "+" + "-" * (resource_width + 2) + "+"
@@ -731,7 +776,7 @@ def render_attribute_diffs(
     return shown
 
 
-def render_output_diffs(plan: dict[str, Any]) -> None:
+def render_output_diffs(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     outputs = list(iter_changed_outputs(plan))
     if not outputs:
         return
@@ -759,38 +804,56 @@ def render_output_diffs(plan: dict[str, Any]) -> None:
         print()
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.output_list_capped = True
         print(
             f"Output list cap: showing {shown} of {total}; "
             f"{total - shown} more output(s) not shown."
         )
 
 
-def render(plan: dict[str, Any]) -> None:
-    groups = group_resources(plan)
-    summary_width = summary_panel_width(plan, groups)
-    table_width = resource_table_width(groups)
-    aligned_width = min(PANEL_WIDTH + 2, max(summary_width + 2, table_width))
-    total = render_summary(plan, groups, aligned_width - 2)
-    if groups["forget"]:
-        print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
-    output_changes = output_change_count(plan)
-    if not total:
-        if output_changes:
-            print("No resource changes. Output values changed.")
-            render_output_diffs(plan)
-        else:
-            print("No resource changes. The infrastructure is already up to date.")
-        return
-    print()
-    render_resource_table(groups, aligned_width)
-    render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
-    if sum(map(len, groups.values())) > MAX_RESOURCES_SHOWN:
-        hidden = sum(map(len, groups.values())) - MAX_RESOURCES_SHOWN
-        print(
-            f"Attribute diffs cap: showing field diffs for {MAX_RESOURCES_SHOWN} of "
-            f"{sum(map(len, groups.values()))} resources; {hidden} more resource(s) not shown."
-        )
-    render_output_diffs(plan)
+def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
+    global _active_render
+    previous = _active_render
+    _active_render = ctx
+    try:
+        groups = filter_groups(group_resources(plan), ctx)
+        summary_width = summary_panel_width(plan, groups)
+        table_width = resource_table_width(groups)
+        aligned_width = min(PANEL_WIDTH + 2, max(summary_width + 2, table_width))
+        render_plan_metadata(plan)
+        render_check_results(plan)
+        total = render_summary(plan, groups, aligned_width - 2)
+        if groups["forget"]:
+            print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
+        output_changes = output_change_count(plan)
+        if not total:
+            if output_changes:
+                print("No resource changes. Output values changed.")
+                render_output_diffs(plan, ctx)
+            else:
+                print("No resource changes. The infrastructure is already up to date.")
+            if ctx is not None:
+                render_render_footers(ctx, groups, plan)
+            return
+        render_destructive_banner(groups)
+        print()
+        render_resource_table(groups, aligned_width, ctx)
+        render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
+        resource_total = sum(map(len, groups.values()))
+        if resource_total > MAX_RESOURCES_SHOWN:
+            if ctx is not None:
+                ctx.attribute_diffs_capped = True
+            hidden = resource_total - MAX_RESOURCES_SHOWN
+            print(
+                f"Attribute diffs cap: showing field diffs for {MAX_RESOURCES_SHOWN} of "
+                f"{resource_total} resources; {hidden} more resource(s) not shown."
+            )
+        render_output_diffs(plan, ctx)
+        if ctx is not None:
+            render_render_footers(ctx, groups, plan)
+    finally:
+        _active_render = previous
 
 
 def md_cell(value: str) -> str:
@@ -876,11 +939,15 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
         print()
 
 
-def _render_markdown(plan: dict[str, Any]) -> None:
+def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     """Render the complete Markdown summary before applying the output-size cap."""
-    groups = group_resources(plan)
+    groups = filter_groups(group_resources(plan), ctx)
     total = sum(map(len, groups.values()))
     output_changes = output_change_count(plan)
+    version = plan.get("terraform_version")
+    if isinstance(version, str) and version.strip():
+        print(f"*Terraform {md_html_text(version.strip())}*")
+        print()
 
     print("## TfBrief plan summary")
     print()
@@ -986,27 +1053,39 @@ def _render_markdown(plan: dict[str, Any]) -> None:
         print()
 
     render_markdown_output_diffs(plan)
+    if ctx is not None:
+        render_markdown_footers(ctx, groups, plan)
 
 
-def render_markdown(plan: dict[str, Any]) -> None:
+def render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     """Render a size-bounded Markdown summary for PR comments and job summaries."""
-    buffer = io.StringIO()
-    with redirect_stdout(buffer):
-        _render_markdown(plan)
-    rendered = buffer.getvalue()
-    encoded = rendered.encode("utf-8")
-    note = MARKDOWN_TRUNCATION_NOTE
-    note_bytes = note.encode("utf-8")
-    if len(encoded) <= MAX_MARKDOWN_BYTES:
-        print(rendered, end="")
-        return
+    global _active_render
+    previous = _active_render
+    _active_render = ctx
+    try:
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            _render_markdown(plan, ctx)
+        rendered = buffer.getvalue()
+        encoded = rendered.encode("utf-8")
+        note = MARKDOWN_TRUNCATION_NOTE
+        note_bytes = note.encode("utf-8")
+        if len(encoded) <= MAX_MARKDOWN_BYTES:
+            print(rendered, end="")
+            return
 
-    budget = MAX_MARKDOWN_BYTES - len(note_bytes)
-    prefix = encoded[:budget].decode("utf-8", errors="ignore")
-    last_newline = prefix.rfind("\n")
-    if last_newline >= 0:
-        prefix = prefix[:last_newline]
-    print(prefix + note, end="")
+        if ctx is not None:
+            ctx.markdown_truncated = True
+        budget = MAX_MARKDOWN_BYTES - len(note_bytes)
+        prefix = encoded[:budget].decode("utf-8", errors="ignore")
+        last_newline = prefix.rfind("\n")
+        if last_newline >= 0:
+            prefix = prefix[:last_newline]
+        print(prefix + note, end="")
+        if ctx is not None:
+            render_markdown_footers(ctx, filter_groups(group_resources(plan), ctx), plan)
+    finally:
+        _active_render = previous
 
 
 def parse_args(argv: list[str]) -> Options | None:
@@ -1107,6 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
     if parsed.no_color:
         disable_color()
     output_format, has_changes = parsed.output_format, parsed.has_changes
+    ctx = RenderContext.from_options(parsed)
     try:
         plan = load_plan(parsed.plan_path)
     except json.JSONDecodeError as error:
