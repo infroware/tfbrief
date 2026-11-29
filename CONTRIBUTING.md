@@ -13,7 +13,7 @@ Requires Python 3.10+.
 ## Tests
 
 ```bash
-python -m pytest
+python -m unittest discover -s tests -v
 ```
 
 ## README demo image

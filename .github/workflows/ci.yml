@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,6 +28,20 @@ jobs:
           echo "::group::TfBrief demo"
           cat /tmp/tfbrief-demo.txt
           echo "::endgroup::"
+
+
+  ruff:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Ruff
+        run: |
+          pip install ruff
+          ruff check src tests scripts
 
   action-smoke:
     name: Composite action smoke
