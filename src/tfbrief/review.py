@@ -562,6 +562,18 @@ def render_destructive_banner(groups: dict[str, list]) -> None:
     print(color("\u255a" + "\u2550" * inner_width + "\u255d", "31"))
 
 
+def render_no_changes_banner() -> None:
+    """Render the no-op status in a full-width green frame, without tables."""
+    inner_width = TABLE_OUTER_WIDTH - 2
+    message_width = display_width(NO_CHANGE_MESSAGE)
+    left = max(0, (inner_width - message_width) // 2)
+    content = " " * left + NO_CHANGE_MESSAGE
+    content += " " * max(0, inner_width - display_width(content))
+    print(color("\u2554" + "\u2550" * inner_width + "\u2557", "32"))
+    print(color("\u2551" + content + "\u2551", "32"))
+    print(color("\u255a" + "\u2550" * inner_width + "\u255d", "32"))
+
+
 def plan_report_header(plan: dict[str, Any]) -> str:
     version = plan.get("terraform_version")
     if isinstance(version, str) and version.strip():
@@ -874,7 +886,7 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     _active_render = ctx
     try:
         if not plan_has_changes(plan):
-            print(color(NO_CHANGE_MESSAGE, "32"))
+            render_no_changes_banner()
             return
         groups = filter_groups(group_resources(plan), ctx)
         aligned_width = TABLE_OUTER_WIDTH
@@ -892,7 +904,7 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
             ):
                 print("No visible changes match the selected filters.")
             else:
-                print(NO_CHANGE_MESSAGE)
+                render_no_changes_banner()
             if ctx is not None:
                 render_render_footers(ctx, groups, plan)
             return
