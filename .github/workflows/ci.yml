@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package
+        run: pip install -e .
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Demo output (fixtures/minimal-plan.json)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python -m tfbrief < fixtures/minimal-plan.json > /tmp/tfbrief-demo.txt
+          echo "::group::TfBrief demo"
+          cat /tmp/tfbrief-demo.txt
+          echo "::endgroup::"
+
+  readme-demo:
+    name: Refresh README example text
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: pip install -e .
+      - name: Update README demo block
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python scripts/refresh_readme_demo.py
+      - name: Commit README if demo changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md docs/demo.svg
+          git diff --staged --quiet && echo "No demo changes." && exit 0
+          git commit -m "ci: refresh README TfBrief example output"
+          git push

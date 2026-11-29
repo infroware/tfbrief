@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Set package version for release builds (used by CI from git tags)."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INIT = ROOT / "src" / "tfbrief" / "__init__.py"
+PYPROJECT = ROOT / "pyproject.toml"
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("Usage: set_version.py <version>", file=sys.stderr)
+        return 1
+    version = sys.argv[1].lstrip("v")
+    if not re.fullmatch(r"\d+\.\d+\.\d+([a-zA-Z0-9.-]*)?", version):
+        print(f"Invalid version: {version!r}", file=sys.stderr)
+        return 1
+
+    init_text = INIT.read_text(encoding="utf-8")
+    init_text, n = re.subn(
+        r'^__version__ = ".*"$',
+        f'__version__ = "{version}"',
+        init_text,
+        count=1,
+        flags=re.M,
+    )
+    if n != 1:
+        print("Could not update __version__ in __init__.py", file=sys.stderr)
+        return 1
+    INIT.write_text(init_text, encoding="utf-8", newline="\n")
+
+    proj = PYPROJECT.read_text(encoding="utf-8")
+    proj, n = re.subn(
+        r'^version = ".*"$',
+        f'version = "{version}"',
+        proj,
+        count=1,
+        flags=re.M,
+    )
+    if n != 1:
+        print("Could not update version in pyproject.toml", file=sys.stderr)
+        return 1
+    PYPROJECT.write_text(proj, encoding="utf-8", newline="\n")
+    print(version)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
