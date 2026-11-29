@@ -194,7 +194,9 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        summary_border = out.splitlines()[0]
+        summary_border = next(
+            line for line in out.splitlines() if line.startswith("\u256d") and line.endswith("\u256e")
+        )
         action_border = out.split("RESOURCE ACTIONS\n", 1)[1].splitlines()[0]
 
         self.assertEqual(len(summary_border), len(action_border))
@@ -970,7 +972,8 @@ class TestAttributeDiffCaps(unittest.TestCase):
         self.assertIn("Attribute diffs cap", out)
         md = render_markdown_str({"resource_changes": changes})
         self.assertIn("Attribute diffs cap", md)
-        self.assertEqual(md.count("#### "), pr.MAX_RESOURCES_SHOWN)
+        md_headings = sum(1 for line in md.splitlines() if line.startswith("#### "))
+        self.assertEqual(md_headings, pr.MAX_RESOURCES_SHOWN)
 
 
 class TestCliUx(unittest.TestCase):
@@ -981,6 +984,8 @@ class TestCliUx(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("Usage: tfbrief", buf.getvalue())
         self.assertIn("--version", buf.getvalue())
+        self.assertIn("--include-actions", buf.getvalue())
+        self.assertIn("--match", buf.getvalue())
 
     def test_version_exits_0(self):
         buf = io.StringIO()
@@ -1059,3 +1064,230 @@ class TestCliUx(unittest.TestCase):
             else:
                 os.environ["NO_COLOR"] = prior
         self.assertNotIn("\033[", out)
+
+
+class TestModuleGrouping(unittest.TestCase):
+    def test_module_path_root_and_nested(self):
+        self.assertEqual(pr.module_path("aws_s3_bucket.example"), "(root)")
+        self.assertEqual(
+            pr.module_path("module.vpc.module.app.aws_lb.main"),
+            "module.vpc.module.app",
+        )
+
+    def test_resource_table_shows_module_header(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "module.net.aws_vpc.this",
+                    "mode": "managed",
+                    "type": "aws_vpc",
+                    "name": "this",
+                    "change": {
+                        "actions": ["create"],
+                        "before": None,
+                        "after": {"cidr": "10.0.0.0/16"},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                }
+            ]
+        }
+        out = render_str(plan)
+        self.assertIn("Module: module.net", out)
+
+
+class TestDestructiveOrdering(unittest.TestCase):
+    def test_delete_listed_before_create(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "aws_s3_bucket.new",
+                    "mode": "managed",
+                    "type": "aws_s3_bucket",
+                    "name": "new",
+                    "change": {
+                        "actions": ["create"],
+                        "before": None,
+                        "after": {"bucket": "x"},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+                {
+                    "address": "aws_s3_bucket.old",
+                    "mode": "managed",
+                    "type": "aws_s3_bucket",
+                    "name": "old",
+                    "change": {
+                        "actions": ["delete"],
+                        "before": {"bucket": "y"},
+                        "after": None,
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+            ]
+        }
+        out = render_str(plan)
+        self.assertIn("\u26a0", out)
+        delete_pos = out.index("aws_s3_bucket.old")
+        create_pos = out.index("aws_s3_bucket.new")
+        self.assertLess(delete_pos, create_pos)
+
+
+class TestPlanMetadataAndChecks(unittest.TestCase):
+    def test_terraform_version_and_checks_in_text(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"n": 1},
+                "after": {"n": 2},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        plan["check_results"] = [
+            {"status": "pass", "address": "check.health"},
+            {"status": "fail", "address": "check.quota", "failure_message": "over limit"},
+        ]
+        out = render_str(plan)
+        self.assertIn("Terraform 1.17.2", out)
+        self.assertIn("CHECK RESULTS", out)
+        self.assertIn("check.quota", out)
+
+    def test_checks_render_in_markdown(self):
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {"x": 1},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        plan["check_results"] = [{"status": "pass", "address": "check.ok"}]
+        md = render_markdown_str(plan)
+        self.assertIn("Check results", md)
+        self.assertIn("check.ok", md)
+
+
+class TestDisplayFilters(unittest.TestCase):
+    def test_include_actions_filters_table_only(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "aws_a.one",
+                    "mode": "managed",
+                    "type": "aws_a",
+                    "name": "one",
+                    "change": {
+                        "actions": ["create"],
+                        "before": None,
+                        "after": {"x": 1},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+                {
+                    "address": "aws_b.two",
+                    "mode": "managed",
+                    "type": "aws_b",
+                    "name": "two",
+                    "change": {
+                        "actions": ["delete"],
+                        "before": {"x": 1},
+                        "after": None,
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+            ]
+        }
+        ctx = pr.RenderContext(include_actions=frozenset({"delete"}))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            pr.render(plan, ctx)
+        out = buf.getvalue()
+        self.assertIn("aws_b.two", out)
+        self.assertNotIn("aws_a.one", out)
+        self.assertTrue(pr.plan_has_changes(plan))
+
+    def test_match_filter_via_cli(self):
+        plan = {
+            "resource_changes": [
+                {
+                    "address": "aws_s3_bucket.keep",
+                    "mode": "managed",
+                    "type": "aws_s3_bucket",
+                    "name": "keep",
+                    "change": {
+                        "actions": ["update"],
+                        "before": {"x": 1},
+                        "after": {"x": 2},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+                {
+                    "address": "aws_instance.drop",
+                    "mode": "managed",
+                    "type": "aws_instance",
+                    "name": "drop",
+                    "change": {
+                        "actions": ["update"],
+                        "before": {"y": 1},
+                        "after": {"y": 2},
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    },
+                },
+            ]
+        }
+        payload = json.dumps(plan)
+        stdin, sys.stdin = sys.stdin, io.StringIO(payload)
+        try:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = pr.main(["--match", r"s3_bucket"])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("aws_s3_bucket.keep", out)
+            self.assertNotIn("aws_instance.drop", out)
+        finally:
+            sys.stdin = stdin
+
+
+class TestRenderFooters(unittest.TestCase):
+    def test_footer_mentions_caps_when_truncated(self):
+        changes = [
+            {
+                "address": f"t.r[{i}]",
+                "mode": "managed",
+                "type": "t",
+                "name": "r",
+                "change": {
+                    "actions": ["update"],
+                    "before": {"n": i},
+                    "after": {"n": i + 1},
+                    "before_sensitive": False,
+                    "after_sensitive": False,
+                    "after_unknown": False,
+                },
+            }
+            for i in range(55)
+        ]
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            pr.render({"resource_changes": changes}, pr.RenderContext())
+        out = buf.getvalue()
+        self.assertIn("SUMMARY FOOTER", out)
+        self.assertIn("cap", out.lower())
