@@ -35,7 +35,7 @@ Releases are published to PyPI from GitHub Actions when a `v*.*.*` tag is pushed
 **Keep GitHub and PyPI in sync**
 
 1. Merge doc or feature changes to `main`.
-2. Run `python scripts/set_version.py X.Y.Z` (updates `pyproject.toml`, `__init__.py`, and README badge cache keys).
+2. Run `python scripts/set_version.py X.Y.Z` (updates `pyproject.toml`, `__init__.py`, README badges/action pins, and composite-action default). The PyPI badge uses a **static** shields label (`PyPI-X.Y.Z`) so GitHub does not serve a stale cached image after release.
 3. Commit, push `main`, wait for CI green.
 4. Tag `vX.Y.Z` on that commit and push the tag — **Publish to PyPI** uploads to PyPI and creates/updates the matching **GitHub Release** (`Latest` points at the new tag).
 

@@ -76,6 +76,7 @@ MAX_RESOURCES_SHOWN = 50
 MAX_FIELDS_SHOWN = 40
 MAX_MARKDOWN_BYTES = 50_000
 MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
+NO_CHANGE_MESSAGE = "🟢 🎉 No changes — Terraform is chilling. 🦥✨"
 
 USAGE = (
     "Usage: tfbrief [options] [plan.json]\n"
@@ -408,23 +409,38 @@ def color(value: str, shade: str) -> str:
     return f"\033[1;{shade}m{value}\033[0m"
 
 
-def panel_border(left: str, right: str, width: int) -> str:
-    horizontal = "\u2500"
-    return color(left + horizontal * width + right, "36")
+def display_width(value: str) -> int:
+    plain_value = re.sub(r"\033\[[0-9;]*m", "", value)
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in plain_value)
 
 
-def panel_line(value: str, visible_width: int, width: int) -> None:
-    vertical = "\u2502"
-    edge = color(vertical, "36")
-    padding = " " * (width - visible_width - 2)
-    print(f"{edge} {value}{padding} {edge}")
+def render_table(
+    headers: list[str],
+    rows: list[list[str]],
+    widths: list[int],
+    row_colors: list[list[str | None]] | None = None,
+) -> None:
+    """Print a compact table with a complete horizontal grid."""
+    border = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
 
+    def line(cells: list[str], shades: list[str | None] | None = None) -> None:
+        padded: list[str] = []
+        for index, width in enumerate(widths):
+            value = cells[index]
+            if display_width(value) > width:
+                value = compact(value, width)
+            value = value + " " * max(0, width - display_width(value))
+            shade = shades[index] if shades else None
+            padded.append(color(value, shade) if shade else value)
+        print("| " + " | ".join(padded) + " |")
 
-def panel_line_centered(plain: str, width: int, shade: str = "36") -> None:
-    text_width = len(plain)
-    left = (width - text_width) // 2
-    value = (" " * left) + color(plain, shade)
-    panel_line(value, left + text_width, width)
+    print(border)
+    line(headers, ["36"] * len(headers))
+    print(border)
+    for index, row in enumerate(rows):
+        shades = row_colors[index] if row_colors and index < len(row_colors) else None
+        line(row, shades)
+        print(border)
 
 
 def classify_action(actions: list[str]) -> str:
@@ -519,8 +535,17 @@ def render_destructive_banner(groups: dict[str, list]) -> None:
     count = destructive_change_count(groups)
     if not count:
         return
-    message = f"\u26a0  {count} destructive change(s) (replace/delete) â€” review before apply"
-    print(color(message, "31"))
+    inner_width = TABLE_OUTER_WIDTH - 2
+    message = (
+        f"\u26a0\ufe0f  {count} DESTRUCTIVE CHANGES (REPLACE / DELETE) "
+        "\u2014 REVIEW BEFORE APPLY  \U0001f525"
+    )
+    left = max(0, (inner_width - display_width(message)) // 2)
+    content = " " * left + message
+    content += " " * max(0, inner_width - display_width(content))
+    print(color("\u2554" + "\u2550" * inner_width + "\u2557", "31"))
+    print(color("\u2551" + content + "\u2551", "31"))
+    print(color("\u255a" + "\u2550" * inner_width + "\u255d", "31"))
 
 
 def render_plan_metadata(plan: dict[str, Any]) -> None:
@@ -607,6 +632,12 @@ def render_markdown_footers(ctx: RenderContext, groups: dict[str, list], plan: d
         lines.append(f"Attribute diffs capped at **{MAX_RESOURCES_SHOWN}** resources.")
     if ctx.redaction_count:
         lines.append(f"**{ctx.redaction_count}** value(s) redacted.")
+    if ctx.output_list_capped:
+        total = output_change_count(plan)
+        if total > MAX_RESOURCES_SHOWN:
+            lines.append(
+                f"Outputs capped at **{MAX_RESOURCES_SHOWN}** of **{total}** changes."
+            )
     if ctx.markdown_truncated:
         lines.append("Output truncated for GitHub comment size.")
     if not lines:
@@ -640,82 +671,56 @@ def plan_has_changes(plan: dict[str, Any]) -> bool:
     return False
 
 
-def summary_panel_width(plan: dict[str, Any], groups: dict[str, list]) -> int:
-    total = sum(map(len, groups.values()))
-    output_changes = output_change_count(plan)
-    row_widths = []
-    for action, (_icon, _shade, _label) in STYLES.items():
-        if action == "other" and not groups[action]:
-            continue
-        percentage = (len(groups[action]) / total * 100) if total else 0
-        count_width = max(4, len(str(len(groups[action]))))
-        row_widths.append(
-            2 + 2 + 16 + 1 + count_width + 1 + len(f"{percentage:>5.1f}%")
-        )
-    if output_changes:
-        row_widths.append(2 + 2 + 16 + 1 + max(4, len(str(output_changes))))
-    content_width = max([BAR_WIDTH, len("TFBRIEF"), *row_widths])
-    return min(PANEL_WIDTH, content_width + 2)
-
-
-def resource_table_width(groups: dict[str, list]) -> int:
-    action_width = max(len("ACTION"), *(len(style[2]) for style in STYLES.values()))
-    addresses = [
-        address
-        for _action, address, _resource_type, _change in iter_changed_resources(groups)
-    ][:MAX_RESOURCES_SHOWN]
-    module_labels = [f"Module: {module_path(address)}" for address in addresses]
-    longest = max(
-        (*[len(address) for address in addresses], *(len(label) for label in module_labels)),
-        default=0,
-    )
-    resource_width = max(len("RESOURCE ADDRESS"), longest)
-    resource_width = min(resource_width, PANEL_WIDTH + 2 - action_width - 7)
-    return action_width + resource_width + 7
+TABLE_OUTER_WIDTH = 90
 
 
 def render_summary(
-    plan: dict[str, Any], groups: dict[str, list], panel_width: int
+    plan: dict[str, Any], groups: dict[str, list], panel_width: int,
+    ctx: RenderContext | None = None,
 ) -> int:
-    print(panel_border("\u256d", "\u256e", panel_width))
-    panel_line_centered("TFBRIEF", panel_width)
-    print(panel_border("\u251c", "\u2524", panel_width))
+    del panel_width
     total = sum(map(len, groups.values()))
-    if total:
-        palette = {
-            "replace": "45",
-            "delete": "41",
-            "update": "43",
-            "create": "42",
-            "forget": "44",
-            "other": "47",
-        }
-        active = [action for action in STYLES if groups[action]]
-        exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
-        segments = {action: int(exact[action]) for action in active}
-        remaining = BAR_WIDTH - sum(segments.values())
-        for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[:remaining]:
-            segments[action] += 1
-        strip = []
-        for action in active:
-            strip.append(color(" " * segments[action], palette[action]))
-        panel_line("".join(strip), BAR_WIDTH, panel_width)
-    print(panel_border("\u251c", "\u2524", panel_width))
+    print(color("PLAN SUMMARY & RESOURCES", "36"))
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
+    progress_width = 10
+    shown = 0
     for action, (icon, shade, label) in STYLES.items():
-        if action != "other" or groups[action]:
-            percentage = (len(groups[action]) / total * 100) if total else 0
-            value = f"{icon}  {color(label.ljust(16), shade)} {len(groups[action]):>4} {percentage:>5.1f}%"
-            visible_width = (
-                2 + 2 + 16 + 1 + max(4, len(str(len(groups[action]))))
-                + 1 + len(f"{percentage:>5.1f}%")
-            )
-            panel_line(value, visible_width, panel_width)
+        resources = groups[action]
+        if action == "other" and not resources:
+            continue
+        count = len(resources)
+        percentage = (count / total * 100) if total else 0
+        filled = max(1, round(progress_width * percentage / 100)) if percentage else 0
+        bar = color("█" * filled, shade) + color("░" * (progress_width - filled), "90")
+        visible_resources = resources[: max(0, MAX_RESOURCES_SHOWN - shown)]
+        if not visible_resources:
+            rows.append([f"{icon} {label}", str(count), f"{percentage:.1f}%", bar, ""])
+            shades.append([shade, None, None, None, None])
+        for index, (address, _resource_type, _change) in enumerate(visible_resources):
+            if index == 0:
+                rows.append([f"{icon} {label}", str(count), f"{percentage:.1f}%", bar, address])
+            else:
+                rows.append(["", "", "", "", address])
+            shades.append([shade if index == 0 else None, None, None, None, None])
+            shown += 1
+    if total > shown and ctx is not None:
+        ctx.resources_list_capped = True
     output_changes = output_change_count(plan)
     if output_changes:
-        output_label = color("OUTPUT CHANGES".ljust(16), "36")
-        visible_width = 2 + 2 + 16 + 1 + max(4, len(str(output_changes)))
-        panel_line(f"\U0001f4e4  {output_label} {output_changes:>4}", visible_width, panel_width)
-    print(panel_border("\u2570", "\u256f", panel_width))
+        outputs = list(iter_changed_outputs(plan))
+        for index, (name, _change) in enumerate(outputs[:MAX_RESOURCES_SHOWN]):
+            if index == 0:
+                rows.append(["📤 OUTPUT CHANGES", str(output_changes), "—", "—", name])
+            else:
+                rows.append(["", "", "", "", name])
+            shades.append(["36" if index == 0 else None, None, None, None, None])
+    render_table(
+        ["ACTION", "COUNT", "SHARE", "PROGRESS", "RESOURCE / OUTPUT"],
+        rows,
+        [17, 5, 7, progress_width, 35],
+        shades,
+    )
     return total
 
 
@@ -724,35 +729,28 @@ def render_resource_table(
     table_width: int,
     ctx: RenderContext | None = None,
 ) -> None:
-    action_width = max(len("ACTION"), *(len(style[2]) for style in STYLES.values()))
-    resource_width = table_width - action_width - 7
-    table_border = "+" + "-" * (action_width + 2) + "+" + "-" * (resource_width + 2) + "+"
-    print(color("RESOURCE ACTIONS", "36"))
-    print(table_border)
-    print(f"| {'ACTION'.ljust(action_width)} | {'RESOURCE ADDRESS'.ljust(resource_width)} |")
-    print(table_border)
+    action_width, module_width = 17, 20
+    resource_width = table_width - action_width - module_width - 10
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
     shown = 0
     total = sum(map(len, groups.values()))
-    current_module: str | None = None
     for action, address, _resource_type, _change in iter_changed_resources(groups):
         if shown >= MAX_RESOURCES_SHOWN:
             break
-        module = module_path(address)
-        if module != current_module:
-            module_cell = compact(f"Module: {module}", resource_width).ljust(resource_width)
-            print(
-                color(
-                    f"| {' ' * action_width} | {module_cell} |",
-                    "36",
-                )
-            )
-            print(table_border)
-            current_module = module
-        _, shade, label = STYLES[action]
-        action_cell = color(label.ljust(action_width), shade)
-        print(f"| {action_cell} | {compact(address, resource_width).ljust(resource_width)} |")
-        print(table_border)
+        icon, shade, label = STYLES[action]
+        rows.append(
+            [f"{icon} {label}", module_path(address), address]
+        )
+        shades.append([shade, None, None])
         shown += 1
+    print(color("RESOURCE ACTIONS", "36"))
+    render_table(
+        ["ACTION", "MODULE", "RESOURCE ADDRESS"],
+        rows,
+        [action_width, module_width, resource_width],
+        shades,
+    )
     if total > shown:
         if ctx is not None:
             ctx.resources_list_capped = True
@@ -762,31 +760,13 @@ def render_resource_table(
         )
 
 
-def _diff_table_border(attribute_width: int, old_width: int, new_width: int) -> str:
-    return (
-        "+" + "-" * (attribute_width + 2)
-        + "+" + "-" * (old_width + 2)
-        + "+" + "-" * (new_width + 2) + "+"
-    )
-
-
 def render_field_table(fields: list[tuple[str, str, str]]) -> None:
-    attribute_width, old_width, new_width = 22, 25, 25
-    table_border = _diff_table_border(attribute_width, old_width, new_width)
-    print(table_border)
-    print(
-        f"| {color('ATTRIBUTE'.ljust(attribute_width), '36')} "
-        f"| {color('BEFORE'.ljust(old_width), '36')} "
-        f"| {color('AFTER'.ljust(new_width), '36')} |"
-    )
-    print(table_border)
+    rows: list[list[str]] = []
+    shades: list[list[str | None]] = []
     for path, old, new in fields[:MAX_FIELDS_SHOWN]:
-        print(
-            f"| {shorten(path, attribute_width).ljust(attribute_width)} "
-            f"| {color(shorten(old, old_width, new).ljust(old_width), '31')} "
-            f"| {color(shorten(new, new_width, old).ljust(new_width), '32')} |"
-        )
-        print(table_border)
+        rows.append([shorten(path, 24), shorten(old, 28, new), shorten(new, 28, old)])
+        shades.append([None, "31", "32"])
+    render_table(["ATTRIBUTE", "BEFORE", "AFTER"], rows, [24, 28, 28], shades)
     if len(fields) > MAX_FIELDS_SHOWN:
         print(f"   {len(fields) - MAX_FIELDS_SHOWN} more attribute(s) not shown.")
 
@@ -858,13 +838,14 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     previous = _active_render
     _active_render = ctx
     try:
+        if not plan_has_changes(plan):
+            print(color(NO_CHANGE_MESSAGE, "32"))
+            return
         groups = filter_groups(group_resources(plan), ctx)
-        summary_width = summary_panel_width(plan, groups)
-        table_width = resource_table_width(groups)
-        aligned_width = min(PANEL_WIDTH + 2, max(summary_width + 2, table_width))
+        aligned_width = TABLE_OUTER_WIDTH
         render_plan_metadata(plan)
         render_check_results(plan)
-        total = render_summary(plan, groups, aligned_width - 2)
+        total = render_summary(plan, groups, aligned_width - 2, ctx)
         if groups["forget"]:
             print("\U0001f535  Stop managing removes Terraform tracking. The resource stays in place.")
         output_changes = output_change_count(plan)
@@ -872,14 +853,17 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
             if output_changes:
                 print("No resource changes. Output values changed.")
                 render_output_diffs(plan, ctx)
+            elif ctx is not None and (
+                ctx.include_actions is not None or ctx.address_pattern is not None
+            ):
+                print("No visible changes match the selected filters.")
             else:
-                print("No resource changes. The infrastructure is already up to date.")
+                print(NO_CHANGE_MESSAGE)
             if ctx is not None:
                 render_render_footers(ctx, groups, plan)
             return
         render_destructive_banner(groups)
         print()
-        render_resource_table(groups, aligned_width, ctx)
         render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
         resource_total = sum(map(len, groups.values()))
         if resource_total > MAX_RESOURCES_SHOWN:
@@ -945,7 +929,9 @@ def render_markdown_field_table(fields: list[tuple[str, str, str]]) -> None:
         print(f"*{len(fields) - MAX_FIELDS_SHOWN} more attribute(s) not shown.*")
 
 
-def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
+def render_markdown_output_diffs(
+    plan: dict[str, Any], ctx: RenderContext | None = None
+) -> None:
     outputs = list(iter_changed_outputs(plan))
     if not outputs:
         return
@@ -973,6 +959,8 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
         print()
         shown += 1
     if total > shown:
+        if ctx is not None:
+            ctx.output_list_capped = True
         print(
             f"*Output list cap: showing {shown} of {total}; "
             f"{total - shown} more output(s) not shown.*"
@@ -982,6 +970,9 @@ def render_markdown_output_diffs(plan: dict[str, Any]) -> None:
 
 def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
     """Render the complete Markdown summary before applying the output-size cap."""
+    if not plan_has_changes(plan):
+        print(NO_CHANGE_MESSAGE)
+        return
     groups = filter_groups(group_resources(plan), ctx)
     total = sum(map(len, groups.values()))
     output_changes = output_change_count(plan)
@@ -1025,16 +1016,23 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
                 "review outputs in the Terraform plan before apply."
             )
             print()
-            render_markdown_output_diffs(plan)
+            render_markdown_output_diffs(plan, ctx)
+        elif ctx is not None and (
+            ctx.include_actions is not None or ctx.address_pattern is not None
+        ):
+            print("No visible changes match the selected filters.")
         else:
-            print("No resource changes. The infrastructure is already up to date.")
+            print(NO_CHANGE_MESSAGE)
         if ctx is not None:
             render_markdown_footers(ctx, groups, plan)
         return
 
     destructive = destructive_change_count(groups)
     if destructive:
-        print(f"âš  **{destructive} destructive change(s)** (replace/delete) â€” review before apply.")
+        print(
+            f"\u26a0 **{destructive} destructive change(s)** "
+            "(replace/delete) \u2014 review before apply."
+        )
         print()
 
     print("### Resource actions")
@@ -1096,7 +1094,7 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
         )
         print()
 
-    render_markdown_output_diffs(plan)
+    render_markdown_output_diffs(plan, ctx)
     if ctx is not None:
         render_markdown_footers(ctx, groups, plan)
 
@@ -1126,8 +1124,6 @@ def render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> N
         if last_newline >= 0:
             prefix = prefix[:last_newline]
         print(prefix + note, end="")
-        if ctx is not None:
-            render_markdown_footers(ctx, filter_groups(group_resources(plan), ctx), plan)
     finally:
         _active_render = previous
 

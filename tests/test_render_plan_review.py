@@ -180,6 +180,27 @@ class TestUnknownAndActions(unittest.TestCase):
 
 
 class TestOutputCaps(unittest.TestCase):
+    def test_terminal_tables_have_full_horizontal_grid(self):
+        plan = plan_with(
+            {
+                "actions": ["create"],
+                "before": None,
+                "after": {"name": "x"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            },
+            address="a.b",
+        )
+        lines = render_str(plan).splitlines()
+        table_rows = [index for index, line in enumerate(lines) if line.startswith("|")]
+
+        self.assertTrue(table_rows)
+        for index in table_rows:
+            self.assertTrue(lines[index - 1].startswith("+"))
+            self.assertTrue(lines[index + 1].startswith("+"))
+        self.assertEqual({len(line) for line in lines if line.startswith("+")}, {90})
+
     def test_summary_and_resource_table_share_content_width(self):
         plan = plan_with(
             {
@@ -194,13 +215,9 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        summary_border = next(
-            line for line in out.splitlines() if line.startswith("\u256d") and line.endswith("\u256e")
-        )
-        action_border = out.split("RESOURCE ACTIONS\n", 1)[1].splitlines()[0]
-
-        self.assertEqual(len(summary_border), len(action_border))
-        self.assertLess(len(summary_border), pr.PANEL_WIDTH)
+        table = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        table_lines = [line for line in table.splitlines() if line.startswith("|")]
+        self.assertEqual({pr.display_width(line) for line in table_lines}, {pr.TABLE_OUTER_WIDTH})
 
     def test_long_resource_table_stays_within_ci_width(self):
         address = "google_compute_instance." + "very_long_resource_name_" * 8
@@ -217,7 +234,7 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        table = out.split("RESOURCE ACTIONS\n", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        table = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
 
         self.assertLessEqual(max(map(len, table.splitlines())), pr.PANEL_WIDTH + 2)
         self.assertIn("...", table)
@@ -244,7 +261,7 @@ class TestOutputCaps(unittest.TestCase):
         self.assertIn("150", out)
         self.assertIn("cap", out)
         self.assertIn(str(pr.MAX_RESOURCES_SHOWN), out)
-        table = out.split("RESOURCE ACTIONS", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        table = out.split("PLAN SUMMARY & RESOURCES", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
         listed = sum(1 for line in table.splitlines() if "aws_s3_bucket.b[" in line)
         self.assertEqual(listed, pr.MAX_RESOURCES_SHOWN)
 
@@ -285,7 +302,8 @@ class TestOutputCaps(unittest.TestCase):
             for i in range(120)
         ]
         out = render_str({"resource_changes": changes})
-        self.assertIn("120", out.split("RESOURCE ACTIONS")[0])
+        overview = out.split("PLAN SUMMARY & RESOURCES", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        self.assertIn("120", overview)
 
 
 class TestApplyGateDetection(unittest.TestCase):
@@ -342,7 +360,7 @@ class TestStdoutEncoding(unittest.TestCase):
         proc = self.run_cli("cp1252")
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
         out = proc.stdout.decode("utf-8")
-        self.assertIn("\u256d", out)
+        self.assertIn("| ACTION", out)
 
     def test_utf8_output_is_identical_across_console_encodings(self):
         self.assertEqual(self.run_cli("cp1252").stdout, self.run_cli("utf-8").stdout)
@@ -363,6 +381,50 @@ class TestMarkdownOutput(unittest.TestCase):
         out = render_markdown_str(plan)
         self.assertLessEqual(len(out.encode("utf-8")), pr.MAX_MARKDOWN_BYTES)
         self.assertIn("Summary truncated to fit the comment size limit", out)
+
+    def test_markdown_context_does_not_append_past_size_cap(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"description": "old"},
+                "after": {"description": "🔐" * pr.MAX_MARKDOWN_BYTES},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        ctx = pr.RenderContext()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            pr.render_markdown(plan, ctx)
+        out = buf.getvalue()
+        self.assertTrue(ctx.markdown_truncated)
+        self.assertLessEqual(len(out.encode("utf-8")), pr.MAX_MARKDOWN_BYTES)
+        self.assertTrue(out.endswith(pr.MARKDOWN_TRUNCATION_NOTE))
+
+    def test_markdown_reports_capped_output_details(self):
+        plan = {
+            "resource_changes": [],
+            "output_changes": {
+                f"out_{index}": {
+                    "actions": ["update"],
+                    "before": index,
+                    "after": index + 1,
+                    "before_sensitive": False,
+                    "after_sensitive": False,
+                    "after_unknown": False,
+                }
+                for index in range(pr.MAX_RESOURCES_SHOWN + 2)
+            },
+        }
+        ctx = pr.RenderContext()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            pr.render_markdown(plan, ctx)
+        out = buf.getvalue()
+        self.assertTrue(ctx.output_list_capped)
+        self.assertIn("Outputs capped at **50** of **52** changes", out)
+        self.assertIn("Output list cap", out)
 
     def test_markdown_has_summary_tables(self):
         plan = plan_with(
@@ -797,17 +859,17 @@ class TestMalformedPlan(unittest.TestCase):
     def test_missing_change_is_skipped(self):
         rc, out, err = self.run_main({"resource_changes": [{"address": "a.b"}]})
         self.assertEqual(rc, 0, err)
-        self.assertIn("already up to date", out)
+        self.assertIn(pr.NO_CHANGE_MESSAGE, out)
 
     def test_resource_changes_null_returns_0(self):
         rc, out, err = self.run_main({"resource_changes": None})
         self.assertEqual(rc, 0, err)
-        self.assertIn("already up to date", out)
+        self.assertIn(pr.NO_CHANGE_MESSAGE, out)
 
     def test_output_changes_list_returns_0(self):
         rc, out, err = self.run_main({"resource_changes": [], "output_changes": []})
         self.assertEqual(rc, 0, err)
-        self.assertIn("already up to date", out)
+        self.assertIn(pr.NO_CHANGE_MESSAGE, out)
 
     def test_empty_stdin_returns_1(self):
         rc, _out, err = self.run_main("")
@@ -1094,7 +1156,19 @@ class TestModuleGrouping(unittest.TestCase):
             ]
         }
         out = render_str(plan)
-        self.assertIn("Module: module.net", out)
+        self.assertIn("module.net.aws_vpc.this", out)
+
+
+class TestNoChangesOutput(unittest.TestCase):
+    def test_no_change_text_is_one_green_line_without_tables(self):
+        out = re.sub(r"\x1b\[[0-9;]*m", "", render_str({"resource_changes": []}))
+        self.assertEqual(out.splitlines(), [pr.NO_CHANGE_MESSAGE])
+        self.assertNotIn("|", out)
+
+    def test_no_change_markdown_is_one_line_without_tables(self):
+        out = render_markdown_str({"resource_changes": [], "output_changes": {}})
+        self.assertEqual(out.splitlines(), [pr.NO_CHANGE_MESSAGE])
+        self.assertNotIn("|", out)
 
 
 class TestDestructiveOrdering(unittest.TestCase):
@@ -1131,11 +1205,32 @@ class TestDestructiveOrdering(unittest.TestCase):
                 },
             ]
         }
-        out = render_str(plan)
+        previous_color_state = pr._color_disabled
+        previous_no_color = os.environ.pop("NO_COLOR", None)
+        pr._color_disabled = False
+        try:
+            out = render_str(plan)
+        finally:
+            pr._color_disabled = previous_color_state
+            if previous_no_color is not None:
+                os.environ["NO_COLOR"] = previous_no_color
         self.assertIn("\u26a0", out)
+        self.assertIn("\u2014 REVIEW BEFORE APPLY", out)
+        self.assertNotIn("â", out)
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        warning = clean.splitlines()
+        frame_start = next(i for i, line in enumerate(warning) if line.startswith("\u2554"))
+        self.assertEqual(warning[frame_start + 1][0], "\u2551")
+        self.assertIn("\U0001f525", warning[frame_start + 1])
+        self.assertTrue(warning[frame_start + 2].startswith("\u255a"))
+        self.assertIn("\x1b[1;31m\u2554", out)
         delete_pos = out.index("aws_s3_bucket.old")
         create_pos = out.index("aws_s3_bucket.new")
         self.assertLess(delete_pos, create_pos)
+        md = render_markdown_str(plan)
+        self.assertIn("\u26a0 **1 destructive change(s)**", md)
+        self.assertIn("\u2014 review before apply", md)
+        self.assertNotIn("â", md)
 
 
 class TestPlanMetadataAndChecks(unittest.TestCase):

@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
 README = ROOT / "README.md"
 PYPROJECT = ROOT / "pyproject.toml"
-FIXTURE = ROOT / "fixtures" / "minimal-plan.json"
+FIXTURE = ROOT / "fixtures" / "ci-demo-plan.json"
 DEMO_SVG = ROOT / "docs" / "demo.svg"
 DEMO_PNG = ROOT / "docs" / "demo.png"
 GITHUB_REPO = "infroware/tfbrief"
@@ -69,7 +70,6 @@ def render_demo() -> str:
     env = os.environ.copy()
     env.pop("NO_COLOR", None)
     env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     proc = subprocess.run(
         [sys.executable, "-m", "tfbrief"],
         input=FIXTURE.read_bytes(),
@@ -257,18 +257,21 @@ def write_png_from_svg() -> None:
         ) from error
 
 
-def build_block(version: str) -> str:
-    png = demo_image_url(version, "png")
-    fixture = (
-        f"https://github.com/{GITHUB_REPO}/blob/v{version}/fixtures/minimal-plan.json"
-    )
-    alt = "TfBrief terminal output: summary, resource actions, and attribute diffs"
+def build_block(version: str, demo: str) -> str:
+    fixture = f"https://github.com/{GITHUB_REPO}/blob/v{version}/fixtures/ci-demo-plan.json"
+    transcript = CSI_STRIP.sub("", normalize_newlines(demo)).rstrip()
     return f"""{START}
-### Example output
+### Example: CI terminal output
 
-Sample plan: [`minimal-plan.json`]({fixture}).
+This is the real output of the CI demo command, using one sample of each resource action from [`ci-demo-plan.json`]({fixture}):
 
-![{alt}]({png})
+```bash
+python -m tfbrief < fixtures/ci-demo-plan.json
+```
+
+```text
+{transcript}
+```
 {END}"""
 
 
@@ -276,20 +279,26 @@ def normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "")
 
 
+def _apply_readme_version(readme: str, version: str) -> str:
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from set_version import apply_readme_version
+
+    return apply_readme_version(readme, version)
+
+
 def main() -> int:
     demo = normalize_newlines(render_demo())
-    svg, _width, _height = ansi_to_svg(demo)
-    DEMO_SVG.parent.mkdir(parents=True, exist_ok=True)
-    DEMO_SVG.write_text(svg, encoding="utf-8", newline="\n")
-    write_png_from_svg()
-
-    block = build_block(package_version())
+    block = build_block(package_version(), demo)
     readme = README.read_text(encoding="utf-8")
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.DOTALL)
     if not pattern.search(readme):
         print("README is missing tfbrief-demo markers.", file=sys.stderr)
         return 1
-    README.write_text(pattern.sub(block, readme, count=1), encoding="utf-8", newline="\n")
+    version = package_version()
+    readme = pattern.sub(block, readme, count=1)
+    readme = _apply_readme_version(readme, version)
+    README.write_text(readme, encoding="utf-8", newline="\n")
     return 0
 
 

@@ -1,0 +1,139 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "resource_changes": [
+    {
+      "address": "azurerm_resource_group.core",
+      "mode": "managed",
+      "type": "azurerm_resource_group",
+      "name": "core",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "location": "westeurope",
+          "name": "rg-demo-prod",
+          "tags": {
+            "cost_center": "platform",
+            "env": "prod"
+          }
+        },
+        "before_sensitive": false,
+        "after_sensitive": false,
+        "after_unknown": {
+          "id": true
+        }
+      }
+    },
+    {
+      "address": "azurerm_storage_account.legacy",
+      "mode": "managed",
+      "type": "azurerm_storage_account",
+      "name": "legacy",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "account_replication_type": "LRS",
+          "account_tier": "Standard",
+          "enable_https_traffic_only": true,
+          "tags": {
+            "env": "dev",
+            "owner": "data-team"
+          }
+        },
+        "after": {
+          "account_replication_type": "GRS",
+          "account_tier": "Standard",
+          "enable_https_traffic_only": true,
+          "tags": {
+            "env": "staging",
+            "owner": "data-team"
+          }
+        },
+        "before_sensitive": false,
+        "after_sensitive": false,
+        "after_unknown": false
+      }
+    },
+    {
+      "address": "azurerm_linux_virtual_machine.app",
+      "mode": "managed",
+      "type": "azurerm_linux_virtual_machine",
+      "name": "app",
+      "change": {
+        "actions": [
+          "delete",
+          "create"
+        ],
+        "before": {
+          "location": "westeurope",
+          "size": "Standard_D2s_v3",
+          "zone": "1"
+        },
+        "after": {
+          "location": "westeurope",
+          "size": "Standard_D4s_v3",
+          "zone": "2"
+        },
+        "before_sensitive": false,
+        "after_sensitive": false,
+        "after_unknown": {
+          "id": true
+        }
+      }
+    },
+    {
+      "address": "azurerm_public_ip.legacy",
+      "mode": "managed",
+      "type": "azurerm_public_ip",
+      "name": "legacy",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "allocation_method": "Static",
+          "sku": "Standard"
+        },
+        "after": null,
+        "before_sensitive": false,
+        "after_sensitive": false,
+        "after_unknown": false
+      }
+    },
+    {
+      "address": "azurerm_network_interface.orphan",
+      "mode": "managed",
+      "type": "azurerm_network_interface",
+      "name": "orphan",
+      "change": {
+        "actions": [
+          "forget"
+        ],
+        "before": {
+          "name": "nic-legacy-imported"
+        },
+        "after": null,
+        "before_sensitive": false,
+        "after_sensitive": false,
+        "after_unknown": false
+      }
+    }
+  ],
+  "output_changes": {
+    "application_gateway_public_ip": {
+      "actions": [
+        "update"
+      ],
+      "before": "20.10.1.5",
+      "after": "20.10.1.8",
+      "before_sensitive": false,
+      "after_sensitive": false,
+      "after_unknown": false
+    }
+  }
+}
