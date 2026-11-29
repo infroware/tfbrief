@@ -18,9 +18,10 @@ python -m pytest
 
 ## README demo image
 
-After changing terminal output formatting, refresh the SVG used in the README:
+After changing terminal output formatting, refresh the SVG/PNG used in the README (PNG is what PyPI shows; SVG is kept for GitHub fidelity):
 
 ```bash
+# Windows: pip install cairosvg  OR use WSL with librsvg2-bin
 python scripts/refresh_readme_demo.py
 ```
 
@@ -33,6 +34,8 @@ Releases are published to PyPI from GitHub Actions when a `v*.*.*` tag is pushed
 1. Merge doc or feature changes to `main`.
 2. Run `python scripts/set_version.py X.Y.Z` (updates `pyproject.toml`, `__init__.py`, and README badge cache keys).
 3. Commit, push `main`, wait for CI green.
-4. Tag `vX.Y.Z` on that commit and push the tag — PyPI long description comes from `README.md` in the tagged tree.
+4. Tag `vX.Y.Z` on that commit and push the tag — **Publish to PyPI** uploads to PyPI and creates/updates the matching **GitHub Release** (`Latest` points at the new tag).
 
-GitHub always shows `main`; PyPI lags until the next tag. Avoid editing PyPI’s project page by hand.
+PyPI long description comes from `README.md` in the tagged tree. GitHub **Releases** are not created for `workflow_dispatch`-only runs (use a tag push for a full release). If you published a Release in the UI first, the `release: published` event still builds PyPI but skips auto-creating a Release (it already exists).
+
+GitHub always shows `main`; PyPI and the Releases page update when you push a version tag. Avoid editing PyPI’s project page by hand.

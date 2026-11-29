@@ -16,6 +16,7 @@ README = ROOT / "README.md"
 PYPROJECT = ROOT / "pyproject.toml"
 FIXTURE = ROOT / "fixtures" / "minimal-plan.json"
 DEMO_SVG = ROOT / "docs" / "demo.svg"
+DEMO_PNG = ROOT / "docs" / "demo.png"
 GITHUB_REPO = "infroware/tfbrief"
 START = "<!-- tfbrief-demo:start -->"
 END = "<!-- tfbrief-demo:end -->"
@@ -210,27 +211,56 @@ def package_version() -> str:
     return match.group(1)
 
 
-def demo_image_url(version: str) -> str:
-    """Absolute URL so PyPI and GitHub both render the example screenshot."""
+def demo_image_url(version: str, ext: str) -> str:
+    """Absolute URL; PyPI allows PNG from GitHub raw, not inline SVG HTML."""
     return (
-        f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/tags/v{version}/docs/demo.svg"
+        f"https://raw.githubusercontent.com/{GITHUB_REPO}/refs/tags/v{version}/docs/demo.{ext}"
+    )
+
+
+def write_png_from_svg() -> None:
+    attempts = [
+        ["rsvg-convert", "-o", str(DEMO_PNG), str(DEMO_SVG)],
+        ["magick", "convert", str(DEMO_SVG), str(DEMO_PNG)],
+    ]
+    for cmd in attempts:
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            return
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            continue
+    for importer in ("pymupdf", "fitz", "cairosvg"):
+        try:
+            if importer == "cairosvg":
+                import cairosvg  # type: ignore[import-untyped]
+
+                DEMO_PNG.write_bytes(cairosvg.svg2png(bytestring=DEMO_SVG.read_bytes()))
+            else:
+                fitz = __import__(importer)
+                doc = fitz.open(stream=DEMO_SVG.read_bytes(), filetype="svg")
+                pix = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
+                DEMO_PNG.write_bytes(pix.tobytes("png"))
+            return
+        except (ImportError, OSError):
+            continue
+    raise SystemExit(
+        "Install librsvg2-bin (rsvg-convert), ImageMagick, or pip install pymupdf "
+        "(or cairosvg on Linux with Cairo) to generate docs/demo.png for PyPI."
     )
 
 
 def build_block(version: str) -> str:
-    img = demo_image_url(version)
+    png = demo_image_url(version, "png")
     fixture = (
         f"https://github.com/{GITHUB_REPO}/blob/v{version}/fixtures/minimal-plan.json"
     )
+    alt = "TfBrief terminal output: summary, resource actions, and attribute diffs"
     return f"""{START}
-<details open>
-<summary><strong>Example output</strong> (fixture <a href="{fixture}"><code>minimal-plan.json</code></a>)</summary>
+### Example output
 
-<div style="width:100%;overflow-x:auto">
-  <img src="{img}" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
-</div>
+Sample plan: [`minimal-plan.json`]({fixture}).
 
-</details>
+![{alt}]({png})
 {END}"""
 
 
@@ -243,6 +273,7 @@ def main() -> int:
     svg, _width, _height = ansi_to_svg(demo)
     DEMO_SVG.parent.mkdir(parents=True, exist_ok=True)
     DEMO_SVG.write_text(svg, encoding="utf-8", newline="\n")
+    write_png_from_svg()
 
     block = build_block(package_version())
     readme = README.read_text(encoding="utf-8")

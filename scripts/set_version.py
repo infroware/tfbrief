@@ -16,12 +16,18 @@ README = ROOT / "README.md"
 _SHIELDS_PKG_VERSION = re.compile(
     r"(https://img\.shields\.io/pypi/[^)]+?)(?:&pkg_version=[^&)\s]+)?(\)|])",
 )
-_DEMO_IMG = re.compile(
-    r'src="https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.svg"',
+_DEMO_PNG = re.compile(
+    r"!\[[^\]]*\]\(https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.png\)",
 )
 _DEMO_FIXTURE = re.compile(
-    r'href="https://github\.com/infroware/tfbrief/blob/v[^/]+/fixtures/minimal-plan\.json"',
+    r"\[.minimal-plan\.json.\]\(https://github\.com/infroware/tfbrief/blob/v[^/]+/fixtures/minimal-plan\.json\)",
 )
+
+
+def _demo_png_markdown(version: str) -> str:
+    alt = "TfBrief terminal output: summary, resource actions, and attribute diffs"
+    url = f"https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v{version}/docs/demo.png"
+    return f"![{alt}]({url})"
 
 
 def main() -> int:
@@ -66,19 +72,16 @@ def main() -> int:
             rf"\1&pkg_version={version}\2",
             readme,
         )
-        readme, _ = re.subn(
-            _DEMO_IMG,
-            f'src="https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v{version}/docs/demo.svg"',
-            readme,
-        )
+        readme, _ = re.subn(_DEMO_PNG, _demo_png_markdown(version), readme)
         readme, _ = re.subn(
             _DEMO_FIXTURE,
-            f'href="https://github.com/infroware/tfbrief/blob/v{version}/fixtures/minimal-plan.json"',
+            f"[`minimal-plan.json`](https://github.com/infroware/tfbrief/blob/v{version}/fixtures/minimal-plan.json)",
             readme,
         )
+        # Legacy HTML demo block → markdown PNG (PyPI does not show SVG inside <details>).
         readme, _ = re.subn(
-            r'src="docs/demo\.svg"',
-            f'src="https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v{version}/docs/demo.svg"',
+            r'<img src="https://raw\.githubusercontent\.com/infroware/tfbrief/refs/tags/v[^/]+/docs/demo\.(svg|png)"[^>]*/>',
+            _demo_png_markdown(version),
             readme,
         )
         README.write_text(readme, encoding="utf-8", newline="\n")

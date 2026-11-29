@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tfbrief"
-version = "0.1.8"
+version = "0.1.9"
 description = "Terraform plan formatter for CI logs and Markdown pull-request summaries — dependency-free stdlib CLI for terraform show -json"
 readme = "README.md"
 requires-python = ">=3.10"
