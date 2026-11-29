@@ -10,6 +10,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "src" / "tfbrief" / "__init__.py"
 PYPROJECT = ROOT / "pyproject.toml"
+README = ROOT / "README.md"
+
+# Bust GitHub camo / shields CDN caches after each release (same URL otherwise sticks for hours).
+_SHIELDS_PKG_VERSION = re.compile(
+    r"(https://img\.shields\.io/pypi/[^)]+?)(?:&pkg_version=[^&)\s]+)?(\)|])",
+)
 
 
 def main() -> int:
@@ -46,6 +52,17 @@ def main() -> int:
         print("Could not update version in pyproject.toml", file=sys.stderr)
         return 1
     PYPROJECT.write_text(proj, encoding="utf-8", newline="\n")
+
+    if README.is_file():
+        readme = README.read_text(encoding="utf-8")
+        readme, n = re.subn(
+            _SHIELDS_PKG_VERSION,
+            rf"\1&pkg_version={version}\2",
+            readme,
+        )
+        if n:
+            README.write_text(readme, encoding="utf-8", newline="\n")
+
     print(version)
     return 0
 
