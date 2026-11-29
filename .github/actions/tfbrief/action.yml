@@ -61,8 +61,11 @@ runs:
           echo "plan-path not found: $PLAN_PATH" >&2
           exit 1
         fi
+        run_tfbrief() {
+          python -m tfbrief "$@"
+        }
         if [ "$WANT_CHANGES" = "true" ]; then
-          result="$(tfbrief --has-changes < "$PLAN_PATH")"
+          result="$(run_tfbrief --has-changes < "$PLAN_PATH")"
           echo "has-changes=$result" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$result"
           exit 0
@@ -71,11 +74,11 @@ runs:
           if [ "$APPEND_SUMMARY" = "true" ]; then
             {
               printf '%s\n\n' "$SUMMARY_TITLE"
-              tfbrief --format markdown < "$PLAN_PATH"
+              run_tfbrief --format markdown < "$PLAN_PATH"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            tfbrief --format markdown < "$PLAN_PATH"
+            run_tfbrief --format markdown < "$PLAN_PATH"
           fi
         else
-          tfbrief < "$PLAN_PATH"
+          run_tfbrief < "$PLAN_PATH"
         fi

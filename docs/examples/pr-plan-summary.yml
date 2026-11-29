@@ -4,9 +4,9 @@
 # (same-repo PRs only; fork PRs still get the job summary).
 #
 # Production: pip install from PyPI (default). For a prerelease, set:
-# Or use the composite action: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+# Or use the composite action: infroware/tfbrief/.github/actions/tfbrief@v0.1.8
 #
-#   TFBRIEF_INSTALL: "git+https://github.com/infroware/tfbrief.git@v0.1.7"
+#   TFBRIEF_INSTALL: "git+https://github.com/infroware/tfbrief.git@v0.1.8"
 
 name: TfBrief plan summary (Markdown)
 
@@ -19,7 +19,7 @@ permissions:
   pull-requests: write
 
 env:
-  TFBRIEF_INSTALL: "tfbrief>=0.1.5"
+  TFBRIEF_INSTALL: "tfbrief>=0.1.7"
 
 jobs:
   plan-summary:

@@ -1,7 +1,7 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.7)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.7)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/pypi/v/tfbrief.svg?logo=pypi&logoColor=white&label=PyPI&cacheSeconds=300&pkg_version=0.1.8)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&cacheSeconds=300&pkg_version=0.1.8)](https://pypi.org/project/tfbrief/)
 
 **TfBrief** is a **dependency-free** Python package that formats [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) into **human-readable CI logs** and **Markdown for pull-request reviews**: summary panels, resource actions, and attribute diffs—no jq scripts and no third-party runtime deps (stdlib only).
 
@@ -15,10 +15,10 @@
 
 <!-- tfbrief-demo:start -->
 <details open>
-<summary><strong>Example output</strong> (fixture <a href="https://github.com/infroware/tfbrief/blob/v0.1.7/fixtures/minimal-plan.json"><code>minimal-plan.json</code></a>)</summary>
+<summary><strong>Example output</strong> (fixture <a href="https://github.com/infroware/tfbrief/blob/v0.1.8/fixtures/minimal-plan.json"><code>minimal-plan.json</code></a>)</summary>
 
 <div style="width:100%;overflow-x:auto">
-  <img src="https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v0.1.7/docs/demo.svg" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
+  <img src="https://raw.githubusercontent.com/infroware/tfbrief/refs/tags/v0.1.8/docs/demo.svg" alt="TfBrief terminal output: summary, resource actions, and attribute diffs" style="display:block;width:auto;max-width:none;height:auto;background:#000000;border-radius:6px"/>
 </div>
 
 </details>
@@ -114,18 +114,18 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
 - run: terraform plan -out=tfplan
 - run: terraform show -json tfplan > plan.json
 
-- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.8
   with:
     plan-path: plan.json
 
-- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.8
   with:
     plan-path: plan.json
     format: markdown
     append-summary: "true"
 
 - id: gate
-  uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.7
+  uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.8
   with:
     plan-path: plan.json
     has-changes: "true"
@@ -134,7 +134,7 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
   run: terraform apply tfplan
 ```
 
-Pin the `@v0.1.7` ref to a release tag. Override `package: tfbrief==0.1.7` if you need a specific PyPI version.
+Pin the `@v0.1.8` ref to a release tag. Override `package: tfbrief==0.1.8` if you need a specific PyPI version.
 
 **Shell one-liner:**
 
