@@ -257,11 +257,16 @@ class TestOutputCaps(unittest.TestCase):
             }
             for i in range(150)
         ]
-        out = render_str({"resource_changes": changes})
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            pr.render({"resource_changes": changes}, pr.RenderContext())
+        out = buf.getvalue()
         self.assertIn("150", out)
-        self.assertIn("cap", out)
+        self.assertIn("cap", out.lower())
         self.assertIn(str(pr.MAX_RESOURCES_SHOWN), out)
-        table = out.split("PLAN SUMMARY & RESOURCES", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
+        table = out.split("PLAN SUMMARY & RESOURCES", 1)[1]
+        if "ATTRIBUTE DIFFS" in table:
+            table = table.split("ATTRIBUTE DIFFS", 1)[0]
         listed = sum(1 for line in table.splitlines() if "aws_s3_bucket.b[" in line)
         self.assertEqual(listed, pr.MAX_RESOURCES_SHOWN)
 
@@ -363,7 +368,6 @@ class TestStdoutEncoding(unittest.TestCase):
         plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
         self.assertIn("PLAN SUMMARY", plain)
         self.assertIn("ACTION", plain)
-        self.assertIn("ATTRIBUTE DIFFS", plain)
 
     def test_utf8_output_is_identical_across_console_encodings(self):
         self.assertEqual(self.run_cli("cp1252").stdout, self.run_cli("utf-8").stdout)
@@ -823,8 +827,8 @@ class TestFlattenAndUnknownPaths(unittest.TestCase):
     def test_whole_after_unknown_true_with_empty_after(self):
         plan = plan_with(
             {
-                "actions": ["create"],
-                "before": None,
+                "actions": ["update"],
+                "before": {"x": 1},
                 "after": {},
                 "before_sensitive": False,
                 "after_sensitive": False,
@@ -918,7 +922,7 @@ class TestMarkdownAddressEscaping(unittest.TestCase):
 
 
 class TestCreateDeleteOutputRendering(unittest.TestCase):
-    def test_create_and_delete_attributes_are_shown(self):
+    def test_create_and_delete_skip_attribute_tables(self):
         plan = {
             "resource_changes": [
                 {
@@ -952,12 +956,17 @@ class TestCreateDeleteOutputRendering(unittest.TestCase):
             ]
         }
         out = render_str(plan)
-        self.assertIn("created-resource", out)
-        self.assertIn("removed-resource", out)
-        self.assertIn("(not set)", out)
+        self.assertIn("aws_thing.new", out)
+        self.assertIn("aws_thing.old", out)
+        self.assertNotIn("created-resource", out)
+        self.assertNotIn("removed-resource", out)
+        self.assertNotIn("ATTRIBUTE DIFFS", out)
         md = render_markdown_str(plan)
-        self.assertIn("created-resource", md)
-        self.assertIn("removed-resource", md)
+        self.assertIn("aws_thing.new", md)
+        self.assertIn("aws_thing.old", md)
+        self.assertNotIn("created-resource", md)
+        self.assertNotIn("removed-resource", md)
+        self.assertNotIn("### Attribute changes", md)
 
     def test_output_values_are_shown_and_redacted(self):
         plan = {

@@ -16,6 +16,8 @@ from typing import Any, Iterable, NamedTuple
 
 ACTION_ORDER = ("replace", "delete", "update", "create", "forget", "other")
 DESTRUCTIVE_ACTIONS = frozenset({"replace", "delete"})
+# Create/delete are listed in the summary table only; field-level tables add noise.
+ACTIONS_WITHOUT_ATTRIBUTE_DETAILS = frozenset({"create", "delete"})
 
 STYLES = {
     "replace": ("\U0001f7e3", "35", "REPLACE"),
@@ -527,6 +529,18 @@ def iter_changed_resources(
             yield action, address, resource_type, change
 
 
+def iter_attribute_diff_resources(
+    groups: dict[str, list[tuple[str, str, dict[str, Any]]]],
+) -> Iterable[tuple[str, str, str, dict[str, Any]]]:
+    for item in iter_changed_resources(groups):
+        if item[0] not in ACTIONS_WITHOUT_ATTRIBUTE_DETAILS:
+            yield item
+
+
+def attribute_diff_resource_count(groups: dict[str, list]) -> int:
+    return sum(1 for _ in iter_attribute_diff_resources(groups))
+
+
 def destructive_change_count(groups: dict[str, list]) -> int:
     return sum(len(groups.get(action, [])) for action in DESTRUCTIVE_ACTIONS)
 
@@ -777,7 +791,7 @@ def render_attribute_diffs(
     start_index: int = 0,
     limit: int = MAX_RESOURCES_SHOWN,
 ) -> int:
-    resources = list(iter_changed_resources(groups))
+    resources = list(iter_attribute_diff_resources(groups))
     if not resources:
         return 0
     print()
@@ -865,14 +879,14 @@ def render(plan: dict[str, Any], ctx: RenderContext | None = None) -> None:
         render_destructive_banner(groups)
         print()
         render_attribute_diffs(groups, limit=MAX_RESOURCES_SHOWN)
-        resource_total = sum(map(len, groups.values()))
-        if resource_total > MAX_RESOURCES_SHOWN:
+        diff_total = attribute_diff_resource_count(groups)
+        if diff_total > MAX_RESOURCES_SHOWN:
             if ctx is not None:
                 ctx.attribute_diffs_capped = True
-            hidden = resource_total - MAX_RESOURCES_SHOWN
+            hidden = diff_total - MAX_RESOURCES_SHOWN
             print(
                 f"Attribute diffs cap: showing field diffs for {MAX_RESOURCES_SHOWN} of "
-                f"{resource_total} resources; {hidden} more resource(s) not shown."
+                f"{diff_total} resources; {hidden} more resource(s) not shown."
             )
         render_output_diffs(plan, ctx)
         if ctx is not None:
@@ -1060,39 +1074,41 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
         )
     print()
 
-    print("### Attribute changes")
-    print()
-    shown = 0
-    current_module = None
-    for action, address, resource_type, change in iter_changed_resources(groups):
-        if shown >= MAX_RESOURCES_SHOWN:
-            break
-        module = module_path(address)
-        if module != current_module:
-            print(f"##### Module `{md_cell(module)}`")
-            print()
-            current_module = module
-        icon, _, label = STYLES[action]
-        fields = list(changed_fields(change, resource_type))
-        print(
-            f"#### {icon} {label} — {md_code(resource_type)} — {md_code(address)}"
-        )
+    diff_total = attribute_diff_resource_count(groups)
+    if diff_total:
+        print("### Attribute changes")
         print()
-        if not fields:
-            print("_No known field-level differences._")
+        shown = 0
+        current_module = None
+        for action, address, resource_type, change in iter_attribute_diff_resources(groups):
+            if shown >= MAX_RESOURCES_SHOWN:
+                break
+            module = module_path(address)
+            if module != current_module:
+                print(f"##### Module `{md_cell(module)}`")
+                print()
+                current_module = module
+            icon, _, label = STYLES[action]
+            fields = list(changed_fields(change, resource_type))
+            print(
+                f"#### {icon} {label} — {md_code(resource_type)} — {md_code(address)}"
+            )
             print()
-        else:
-            render_markdown_field_table(fields)
+            if not fields:
+                print("_No known field-level differences._")
+                print()
+            else:
+                render_markdown_field_table(fields)
+                print()
+            shown += 1
+        if diff_total > shown:
+            if ctx is not None:
+                ctx.attribute_diffs_capped = True
+            print(
+                f"*Attribute diffs cap: showing field diffs for {shown} of {diff_total} "
+                f"resources; {diff_total - shown} more resource(s) not shown.*"
+            )
             print()
-        shown += 1
-    if total > shown:
-        if ctx is not None:
-            ctx.attribute_diffs_capped = True
-        print(
-            f"*Attribute diffs cap: showing field diffs for {shown} of {total} "
-            f"resources; {total - shown} more resource(s) not shown.*"
-        )
-        print()
 
     render_markdown_output_diffs(plan, ctx)
     if ctx is not None:
