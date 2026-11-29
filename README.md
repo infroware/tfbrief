@@ -131,7 +131,7 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
   run: terraform apply tfplan
 ```
 
-Pin the `@v0.1.9` ref to a release tag. Override `package: tfbrief==0.1.8` if you need a specific PyPI version.
+Pin the `@v0.1.9` ref to a release tag. Override `package: tfbrief==0.1.9` if you need a specific PyPI version.
 
 **Shell one-liner:**
 

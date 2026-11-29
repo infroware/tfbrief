@@ -19,7 +19,7 @@ permissions:
   pull-requests: write
 
 env:
-  TFBRIEF_INSTALL: "tfbrief>=0.1.8"
+  TFBRIEF_INSTALL: "tfbrief>=0.1.9"
 
 jobs:
   plan-summary:
