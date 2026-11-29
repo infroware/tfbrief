@@ -73,7 +73,6 @@ _MISSING = object()
 # Keep CI log output readable without horizontal scrolling in Azure DevOps and
 # GitHub Actions. Resource and diff tables use this same compact width budget.
 PANEL_WIDTH = 96
-BAR_WIDTH = 30
 MAX_RESOURCES_SHOWN = 50
 MAX_FIELDS_SHOWN = 40
 MAX_MARKDOWN_BYTES = 50_000
@@ -697,26 +696,22 @@ def render_summary(
     print(color("PLAN SUMMARY & RESOURCES", "36"))
     rows: list[list[str]] = []
     shades: list[list[str | None]] = []
-    progress_width = 10
     shown = 0
     for action, (icon, shade, label) in STYLES.items():
         resources = groups[action]
         if action == "other" and not resources:
             continue
         count = len(resources)
-        percentage = (count / total * 100) if total else 0
-        filled = max(1, round(progress_width * percentage / 100)) if percentage else 0
-        bar = color("█" * filled, shade) + color("░" * (progress_width - filled), "90")
         visible_resources = resources[: max(0, MAX_RESOURCES_SHOWN - shown)]
         if not visible_resources:
-            rows.append([f"{icon} {label}", str(count), f"{percentage:.1f}%", bar, ""])
-            shades.append([shade, None, None, None, None])
+            rows.append([f"{icon} {label}", str(count), ""])
+            shades.append([shade, None, None])
         for index, (address, _resource_type, _change) in enumerate(visible_resources):
             if index == 0:
-                rows.append([f"{icon} {label}", str(count), f"{percentage:.1f}%", bar, address])
+                rows.append([f"{icon} {label}", str(count), address])
             else:
-                rows.append(["", "", "", "", address])
-            shades.append([shade if index == 0 else None, None, None, None, None])
+                rows.append(["", "", address])
+            shades.append([shade if index == 0 else None, None, None])
             shown += 1
     if total > shown and ctx is not None:
         ctx.resources_list_capped = True
@@ -725,14 +720,14 @@ def render_summary(
         outputs = list(iter_changed_outputs(plan))
         for index, (name, _change) in enumerate(outputs[:MAX_RESOURCES_SHOWN]):
             if index == 0:
-                rows.append(["📤 OUTPUT CHANGES", str(output_changes), "—", "—", name])
+                rows.append(["📤 OUTPUT CHANGES", str(output_changes), name])
             else:
-                rows.append(["", "", "", "", name])
-            shades.append(["36" if index == 0 else None, None, None, None, None])
+                rows.append(["", "", name])
+            shades.append(["36" if index == 0 else None, None, None])
     render_table(
-        ["ACTION", "COUNT", "SHARE", "PROGRESS", "RESOURCE / OUTPUT"],
+        ["ACTION", "COUNT", "RESOURCE / OUTPUT"],
         rows,
-        [17, 5, 7, progress_width, 35],
+        [17, 5, 58],
         shades,
     )
     return total
@@ -915,21 +910,6 @@ def md_action_label(action: str) -> str:
     return f"{icon} **{label}**"
 
 
-def markdown_distribution_bar(groups: dict[str, list], total: int) -> str:
-    """Emoji strip matching the terminal summary bar (GitHub-safe, no ANSI)."""
-    if not total:
-        return ""
-    active = [action for action in STYLES if groups[action]]
-    exact = {action: len(groups[action]) * BAR_WIDTH / total for action in active}
-    segments = {action: int(exact[action]) for action in active}
-    remaining = BAR_WIDTH - sum(segments.values())
-    for action in sorted(active, key=lambda item: exact[item] - segments[item], reverse=True)[
-        :remaining
-    ]:
-        segments[action] += 1
-    return "".join(STYLES[action][0] * segments[action] for action in active)
-
-
 def render_markdown_field_table(fields: list[tuple[str, str, str]]) -> None:
     print("| Attribute | 🔴 Before | 🟢 After |")
     print("| --- | --- | --- |")
@@ -998,20 +978,15 @@ def _render_markdown(plan: dict[str, Any], ctx: RenderContext | None = None) -> 
     print("## TfBrief plan summary")
     print()
     if total:
-        bar = markdown_distribution_bar(groups, total)
-        if bar:
-            print(bar)
-            print()
         print(f"**Resource changes:** {total}")
         print()
-        print("| Action | Count | Share |")
-        print("| --- | ---: | ---: |")
+        print("| Action | Count |")
+        print("| --- | ---: |")
         for action, (_, _, _label) in STYLES.items():
             if action == "other" and not groups[action]:
                 continue
             count = len(groups[action])
-            share = (count / total * 100) if total else 0
-            print(f"| {md_action_label(action)} | {count} | {share:.1f}% |")
+            print(f"| {md_action_label(action)} | {count} |")
         print()
     if output_changes:
         print(f"📤 **Output changes:** {output_changes}")

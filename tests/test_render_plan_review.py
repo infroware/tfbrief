@@ -215,8 +215,10 @@ class TestOutputCaps(unittest.TestCase):
         )
         out = render_str(plan)
         out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-        table = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1].split("ATTRIBUTE DIFFS", 1)[0]
-        table_lines = [line for line in table.splitlines() if line.startswith("|")]
+        block = out.split("PLAN SUMMARY & RESOURCES\n", 1)[1]
+        if "ATTRIBUTE DIFFS" in block:
+            block = block.split("ATTRIBUTE DIFFS", 1)[0]
+        table_lines = [line for line in block.splitlines() if line.startswith("|")]
         self.assertEqual({pr.display_width(line) for line in table_lines}, {pr.TABLE_OUTER_WIDTH})
 
     def test_long_resource_table_stays_within_ci_width(self):
@@ -448,7 +450,6 @@ class TestMarkdownOutput(unittest.TestCase):
         out = render_markdown_str(plan)
         self.assertIn("## TfBrief plan summary", out)
         self.assertIn("🟢 **CREATE**", out)
-        self.assertIn("🟢🟢", out)
         self.assertIn("### Resource actions", out)
         self.assertIn("aws_s3_bucket.example", out)
         self.assertNotIn("\u256d", out)
