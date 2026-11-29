@@ -36,6 +36,12 @@ pip install tfbrief
 
 Requires Python 3.10+. The `tfbrief` command is on your PATH after install.
 
+**Contributors** (editable install from a clone):
+
+```bash
+pip install -e .
+```
+
 ## Usage
 
 After `terraform plan -out=tfplan`, pipe the JSON plan into TfBrief:
