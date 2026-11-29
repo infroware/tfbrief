@@ -39,6 +39,6 @@ Releases are published to PyPI from GitHub Actions when a `v*.*.*` tag is pushed
 3. Commit, push `main`, wait for CI green.
 4. Tag `vX.Y.Z` on that commit and push the tag — **Publish to PyPI** uploads to PyPI and creates/updates the matching **GitHub Release** (`Latest` points at the new tag).
 
-PyPI long description comes from `README.md` in the tagged tree. GitHub **Releases** are not created for `workflow_dispatch`-only runs (use a tag push for a full release). If you published a Release in the UI first, the `release: published` event still builds PyPI but skips auto-creating a Release (it already exists).
+PyPI long description comes from `README.md` in the tagged tree. **Publish** runs on version tag push (and `workflow_dispatch` for maintainers); it does not listen to `release: published`, so creating a GitHub Release in the UI does not trigger a duplicate PyPI upload when the tag workflow also creates a release.
 
 GitHub always shows `main`; PyPI and the Releases page update when you push a version tag. Avoid editing PyPI’s project page by hand.

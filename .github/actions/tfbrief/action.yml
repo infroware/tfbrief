@@ -12,7 +12,7 @@ inputs:
   package:
     description: pip install spec (PyPI version, git URL, or editable).
     required: false
-    default: tfbrief==0.1.10
+    default: tfbrief==0.1.11
   python-version:
     description: Python version for setup-python.
     required: false

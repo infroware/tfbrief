@@ -1,7 +1,7 @@
 # TfBrief
 
-[![PyPI version](https://img.shields.io/badge/PyPI-0.1.10-3775A9?logo=pypi&logoColor=white&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
-[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&pkg_version=0.1.10)](https://pypi.org/project/tfbrief/)
+[![PyPI version](https://img.shields.io/badge/PyPI-0.1.11-3775A9?logo=pypi&logoColor=white&pkg_version=0.1.11)](https://pypi.org/project/tfbrief/)
+[![Python](https://img.shields.io/pypi/pyversions/tfbrief.svg?logo=python&logoColor=white&pkg_version=0.1.11)](https://pypi.org/project/tfbrief/)
 
 **TfBrief** is a **dependency-free** Python package that formats [`terraform show -json`](https://developer.hashicorp.com/terraform/cli/commands/show) into **human-readable CI logs** and **Markdown for pull-request reviews**: summary panels, resource actions, and attribute diffs—no jq scripts and no third-party runtime deps (stdlib only).
 
@@ -184,18 +184,18 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
 - run: terraform plan -out=tfplan
 - run: terraform show -json tfplan > plan.json
 
-- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.10
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.11
   with:
     plan-path: plan.json
 
-- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.10
+- uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.11
   with:
     plan-path: plan.json
     format: markdown
     append-summary: "true"
 
 - id: gate
-  uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.10
+  uses: infroware/tfbrief/.github/actions/tfbrief@v0.1.11
   with:
     plan-path: plan.json
     has-changes: "true"
@@ -204,7 +204,7 @@ You do **not** need `--has-changes` if you only want readable CI logs or apply m
   run: terraform apply tfplan
 ```
 
-Pin the `@v0.1.10` ref to a release tag. The action defaults to `package: tfbrief==0.1.10`. Override `package` only if you need a different PyPI version or a git ref.
+Pin the `@v0.1.11` ref to a release tag. The action defaults to `package: tfbrief==0.1.11`. Override `package` only if you need a different PyPI version or a git ref.
 
 **Shell one-liner:**
 
