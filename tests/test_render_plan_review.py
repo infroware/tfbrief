@@ -784,6 +784,174 @@ class TestSecretRedactionGaps(unittest.TestCase):
         self.assertIn("ignoring invalid TFBRIEF_REDACT_PATTERNS", stderr.getvalue())
 
 
+class TestSecretRedactionBypasses(unittest.TestCase):
+    """Regression tests for the redaction bypasses found by the security scan.
+
+    All secret values here are synthetic (short, LEAK_-marked) so they do
+    not match real secret-scanner rules in CI.
+    """
+
+    def test_connection_string_under_generic_name_is_redacted(self):
+        for fmt in ("text", "markdown"):
+            with self.subTest(fmt=fmt):
+                plan = plan_with(
+                    {
+                        "actions": ["update"],
+                        "before": {
+                            "config": "postgres://dbuser:LEAK_OLD@db.internal:5432/app"
+                        },
+                        "after": {
+                            "config": "postgres://dbuser:LEAK_NEW@db.internal:5432/app"
+                        },
+                        "before_sensitive": False,
+                        "after_sensitive": False,
+                        "after_unknown": False,
+                    }
+                )
+                out = (
+                    render_str(plan)
+                    if fmt == "text"
+                    else render_markdown_str(plan)
+                )
+                self.assertNotIn("LEAK_OLD", out)
+                self.assertNotIn("LEAK_NEW", out)
+                self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_jwt_and_github_token_under_generic_names_are_redacted(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {
+                    "jwt": "eyJh.eyJh.LEAK_OLD",
+                    "note": "ghp_LEAKTOKENLEAKTOKEN12",
+                },
+                "after": {
+                    "jwt": "eyJh.eyJh.LEAK_NEW",
+                    "note": "ghp_LEAKTOKENLEAKTOKEN34",
+                },
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        for out in (render_str(plan), render_markdown_str(plan)):
+            self.assertNotIn("LEAK_OLD", out)
+            self.assertNotIn("LEAK_NEW", out)
+            self.assertNotIn("LEAKTOKENLEAKTOKEN", out)
+            self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_bare_pass_segment_is_redacted(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"db": {"pass": "LEAK_OLD"}},
+                "after": {"db": {"pass": "LEAK_NEW"}},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertNotIn("LEAK_OLD", out)
+        self.assertNotIn("LEAK_NEW", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_check_failure_message_is_redacted(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"x": "1"},
+                "after": {"x": "2"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        plan["check_results"] = [
+            {
+                "status": "fail",
+                "address": "check.demo",
+                "failure_message": (
+                    "expected postgres://dbuser:LEAK_PASS@db.internal:5432/app"
+                ),
+            }
+        ]
+        out = render_str(plan)
+        self.assertNotIn("LEAK_PASS", out)
+        self.assertIn(pr.HIDDEN_VALUE, out)
+
+    def test_exact_name_segments_do_not_over_redact(self):
+        # pass_count / pass_rate / auth_type / auth_method / creds_file
+        # are harmless values and must stay visible; only a segment that
+        # is exactly pass, creds or auth is treated as secret.
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {
+                    "pass_count": 1,
+                    "pass_rate": 0.5,
+                    "auth_type": "oauth2",
+                    "auth_method": "bearer",
+                    "creds_file": "/etc/app/creds.json",
+                },
+                "after": {
+                    "pass_count": 2,
+                    "pass_rate": 0.9,
+                    "auth_type": "saml",
+                    "auth_method": "basic",
+                    "creds_file": "/etc/app/creds2.json",
+                },
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertNotIn(pr.HIDDEN_VALUE, out)
+        self.assertIn("oauth2", out)
+        self.assertIn("saml", out)
+        self.assertIn("/etc/app/creds.json", out)
+
+    def test_plain_url_without_credentials_is_not_redacted(self):
+        plan = plan_with(
+            {
+                "actions": ["update"],
+                "before": {"endpoint": "https://example.com/api"},
+                "after": {"endpoint": "https://example.com/api/v2"},
+                "before_sensitive": False,
+                "after_sensitive": False,
+                "after_unknown": False,
+            }
+        )
+        out = render_str(plan)
+        self.assertIn("https://example.com/api", out)
+        self.assertNotIn(pr.HIDDEN_VALUE, out)
+
+    def test_oversized_plan_is_rejected_cleanly(self):
+        prior = pr.MAX_PLAN_BYTES
+        pr.MAX_PLAN_BYTES = 10
+        try:
+            with self.assertRaises(ValueError):
+                pr._read_limited_text(io.StringIO("x" * 11))
+        finally:
+            pr.MAX_PLAN_BYTES = prior
+
+    def test_deeply_nested_plan_returns_1_without_traceback(self):
+        payload = "[" * 2000 + "]" * 2000
+        stdin, sys.stdin = sys.stdin, io.StringIO(payload)
+        err = io.StringIO()
+        saved_err, sys.stderr = sys.stderr, err
+        try:
+            with redirect_stdout(io.StringIO()):
+                rc = pr.main([])
+        finally:
+            sys.stderr = saved_err
+            sys.stdin = stdin
+        self.assertEqual(rc, 1)
+        self.assertIn("Invalid plan JSON", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+
 class TestFlattenAndUnknownPaths(unittest.TestCase):
     def test_list_elements_are_flattened(self):
         plan = plan_with(

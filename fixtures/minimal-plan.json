@@ -121,11 +121,11 @@
         "actions": ["update"],
         "before": {
           "content_type": "text/plain",
-          "value": "Server=tcp:old.database.windows.net;Password=hunter2;"
+          "value": "Server=tcp:old.database.windows.net;Password=DEMO-FAKE-VALUE-OLD;"
         },
         "after": {
           "content_type": "text/plain",
-          "value": "Server=tcp:new.database.windows.net;Password=hunter3;"
+          "value": "Server=tcp:new.database.windows.net;Password=DEMO-FAKE-VALUE-NEW;"
         },
         "before_sensitive": { "value": true },
         "after_sensitive": { "value": true },

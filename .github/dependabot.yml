@@ -1,0 +1,14 @@
+# Keep pinned GitHub Actions (and the build backend) up to date.
+# Action pins are commit SHAs; Dependabot opens PRs that update them.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
