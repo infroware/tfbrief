@@ -1,3 +1,7 @@
+<p align="right">
+  <img src="https://raw.githubusercontent.com/infroware/tfbrief/main/docs/assets/tfbrief-icon.svg" width="88" height="88" alt="TfBrief icon">
+</p>
+
 # TfBrief
 
 [![PyPI version](https://img.shields.io/badge/PyPI-0.1.12-3775A9?logo=pypi&logoColor=white&pkg_version=0.1.12)](https://pypi.org/project/tfbrief/)

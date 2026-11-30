@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="1" stop-color="#14b8a6"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded navy square, no text, no literal symbols -->
+  <rect width="512" height="512" rx="112" fill="#16265c"/>
+  <!-- Folded summary layers, back to front, forming a V -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M92 228 L256 392 L420 228 L420 260 L256 424 L92 260 Z" fill="#1d4e6e" stroke="#1d4e6e" stroke-width="10"/>
+    <path d="M92 200 L256 364 L420 200 L420 232 L256 396 L92 232 Z" fill="#17707f" stroke="#17707f" stroke-width="10"/>
+    <path d="M92 172 L256 336 L420 172 L420 204 L256 368 L92 204 Z" fill="#0f8a8f" stroke="#0f8a8f" stroke-width="10"/>
+    <path d="M92 144 L256 308 L420 144 L420 176 L256 340 L92 176 Z" fill="#0da39a" stroke="#0da39a" stroke-width="10"/>    <!-- Top layer: the folded sheet, brightest -->
+    <path d="M92 116 L256 280 L420 116 L420 148 L256 312 L92 148 Z" fill="url(#top)" stroke="#2dd4bf" stroke-width="10"/>
+  </g>
+</svg>
