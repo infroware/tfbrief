@@ -62,12 +62,43 @@ SECRET_PAYLOAD_SEGMENT = re.compile(
     r"result|plaintext|content|secret)$",
     re.IGNORECASE,
 )
+# Token / credential shapes that are secrets regardless of the attribute name.
+# Kept separate so the same patterns can redact substrings inside free text
+# (check-result messages) as well as whole values.
+_TOKEN_VALUE_PATTERNS = (
+    r"(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}",
+    r"glpat-[A-Za-z0-9_\-]{20,}",
+    r"xox[baprs]-[A-Za-z0-9\-]{10,}",
+    r"(?:sk|rk)_live_[A-Za-z0-9]{16,}",
+    r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
+    # URI with embedded credentials, e.g. postgres://user:pass@host.
+    # Plain host-only URLs do not match: a ':' before the '@' is required.
+    r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@",
+)
 SECRET_VALUE = re.compile(
     r"Password\s*=|"
     r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|"
-    r"(?:^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}(?:[^A-Za-z0-9]|$)",
+    r"(?:^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}(?:[^A-Za-z0-9]|$)|"
+    + "|".join(_TOKEN_VALUE_PATTERNS),
     re.IGNORECASE,
 )
+# Substring redaction for free text (check-result messages). Unlike
+# SECRET_VALUE, the Password= alternative consumes the value that follows it,
+# and AKIA uses lookarounds so the surrounding characters are preserved.
+_SECRET_TEXT = re.compile(
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
+    r"(?:.*?)-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|"
+    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|"
+    r"Password\s*=\s*[^\s;,\"']+|"
+    r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|"
+    + "|".join(_TOKEN_VALUE_PATTERNS),
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def redact_text(value: str) -> str:
+    """Replace secret-looking substrings inside free text with [REDACTED]."""
+    return _SECRET_TEXT.sub(HIDDEN_VALUE, value)
 _MISSING = object()
 
 # Keep CI log output readable without horizontal scrolling in Azure DevOps and
@@ -76,6 +107,9 @@ PANEL_WIDTH = 96
 MAX_RESOURCES_SHOWN = 50
 MAX_FIELDS_SHOWN = 40
 MAX_MARKDOWN_BYTES = 50_000
+# Refuse absurdly large plans instead of loading them fully into memory.
+# 100 MB is far above any real `terraform show -json` output.
+MAX_PLAN_BYTES = 100_000_000
 MARKDOWN_TRUNCATION_NOTE = "\n\n*Summary truncated to fit the comment size limit.*\n"
 NO_CHANGE_MESSAGE = "🟢 🎉 No changes — Terraform is chilling. 🦥✨"
 TFBRIEF_HEADER_EMOJI = "📋"
@@ -277,6 +311,13 @@ def _extra_redact_patterns() -> tuple[re.Pattern[str], ...]:
     return tuple(patterns)
 
 
+# Bare field names that are secrets only as a whole segment: `db.pass`
+# redacts, but `pass_count`, `pass_rate`, `auth_type`, `auth_method` and
+# `creds_file` do not. Matching these as substrings would over-redact
+# harmless values, so they are checked by exact segment, not by regex.
+EXACT_SECRET_SEGMENTS = frozenset({"pass", "creds", "auth"})
+
+
 def path_looks_secret(path: str, resource_type: str = "") -> bool:
     if resource_type and SECRET_RESOURCE_TYPE.search(resource_type):
         if any(SECRET_PAYLOAD_SEGMENT.match(segment) for segment in path.split(".")):
@@ -287,6 +328,8 @@ def path_looks_secret(path: str, resource_type: str = "") -> bool:
         if pattern.search(path):
             return True
     for segment in path.split("."):
+        if segment.lower() in EXACT_SECRET_SEGMENTS:
+            return True
         if SECRET_NAME.search(segment) or SEGMENT_SECRET.search(segment):
             return True
         for pattern in _extra_redact_patterns():
@@ -620,7 +663,11 @@ def render_check_results(plan: dict[str, Any]) -> None:
         print(color(f"  {status.upper():6}  {address}", shade))
         message = item.get("failure_message") or item.get("error")
         if message:
-            print(f"         {compact(plain(message), PANEL_WIDTH - 9)}")
+            # Check messages are free text and can echo a value, so redact
+            # secret-looking substrings the same way values are redacted.
+            print(
+                f"         {compact(plain(redact_text(str(message))), PANEL_WIDTH - 9)}"
+            )
 
 
 def render_markdown_checks(plan: dict[str, Any]) -> None:
@@ -1250,12 +1297,29 @@ def package_version() -> str:
     return __version__
 
 
+def _read_limited_text(source: Any) -> str:
+    """Read at most MAX_PLAN_BYTES from a binary or text stream.
+
+    Returns decoded text. Raises ValueError when the input exceeds the cap,
+    so a huge plan is rejected before it is parsed into memory.
+    """
+    raw = source.read(MAX_PLAN_BYTES + 1)
+    if len(raw) > MAX_PLAN_BYTES:
+        raise ValueError(f"plan exceeds {MAX_PLAN_BYTES} bytes")
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8-sig")
+    return raw
+
+
 def load_plan(plan_path: str | None) -> dict[str, Any]:
     if plan_path and plan_path != "-":
-        with open(plan_path, encoding="utf-8-sig") as handle:
-            plan = json.load(handle)
-    else:
-        plan = json.load(sys.stdin)
+        with open(plan_path, "rb") as handle:
+            text = _read_limited_text(handle)
+    elif hasattr(sys.stdin, "buffer"):
+        text = _read_limited_text(sys.stdin.buffer)
+    else:  # StringIO in tests, and other text-only streams.
+        text = _read_limited_text(sys.stdin)
+    plan = json.loads(text)
     if not isinstance(plan, dict):
         raise TypeError("expected a JSON object")
     return plan
@@ -1292,8 +1356,18 @@ def main(argv: list[str] | None = None) -> int:
     except UnicodeError as error:
         print(f"Invalid plan encoding: {error}", file=sys.stderr)
         return 1
+    except RecursionError:
+        print(
+            "Invalid plan JSON: maximum nesting depth exceeded",
+            file=sys.stderr,
+        )
+        return 1
     except TypeError as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
+        return 1
+    except ValueError as error:
+        # Includes the MAX_PLAN_BYTES cap in _read_limited_text.
+        print(f"Invalid plan: {error}", file=sys.stderr)
         return 1
     except OSError as error:
         target = parsed.plan_path or "stdin"
@@ -1308,6 +1382,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             render(plan, ctx)
         return 0
+    except RecursionError:
+        print(
+            "Invalid plan JSON: maximum nesting depth exceeded",
+            file=sys.stderr,
+        )
+        return 1
     except (TypeError, KeyError, AttributeError, ValueError, IndexError) as error:
         print(f"Invalid plan JSON: {error}", file=sys.stderr)
         return 1

@@ -224,11 +224,19 @@ TfBrief redacts values when:
 - Terraform marks them in `before_sensitive` / `after_sensitive`, or
 - The attribute path looks secret-like (`password`, `token`, `api_key`, `client_secret`, `db_master_password`, `kubeconfig`, `user_data`, `shared_key`, nested segments, and similar), or
 - The resource type is a known secret kind (`azurerm_key_vault_secret`, `kubernetes_secret`, `aws_secretsmanager_secret_version`, `tls_private_key`, `random_password`, and similar) and the field is a payload attribute such as `value` or `data`, or
-- The value itself looks like a secret (`Password=`, a PEM private key, or an AWS access-key id).
+- The value itself looks like a secret: `Password=` connection strings, a PEM private key, an AWS access-key id, a GitHub/GitLab/Slack/Stripe token, a JWT, or a URI with embedded credentials such as `postgres://user:pass@host`.
+
+Check-result failure messages are redacted the same way, so a policy
+check that echoes a value cannot leak it into CI logs.
 
 Set **`TFBRIEF_REDACT_PATTERNS`** to a comma-separated list of extra regexes (attribute path or segment) for custom names, e.g. `internal_id,^.+\.vault\.`. Invalid entries are ignored and a warning is printed to stderr.
 
 Redaction is **best-effort** (naming heuristics miss custom fields). Treat all CI and PR output as sensitive; use Terraform `sensitive = true` on values that must not appear in logs.
+
+Plans larger than 100 MB are rejected, and excessively nested plans fail
+with a clean error instead of a crash. See [`SECURITY.md`](SECURITY.md)
+for vulnerability reporting, supply-chain notes, and the CI security scans
+(Bandit, Semgrep, pip-audit, Gitleaks, CodeQL).
 
 ## License
 
