@@ -222,7 +222,7 @@ This is the real output of the CI demo command, using one sample of each resourc
 python -m tfbrief < fixtures/ci-demo-plan.json
 ```
 
-![Colorized TfBrief CI output](docs/demo.svg)
+![Colorized TfBrief CI output](https://raw.githubusercontent.com/infroware/tfbrief/main/docs/demo.svg)
 
 <details>
 <summary>View or copy the plain-text transcript</summary>
